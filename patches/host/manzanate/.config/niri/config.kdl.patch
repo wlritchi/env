@@ -1,7 +1,24 @@
 diff --git a/dotfiles/.config/niri/config.kdl b/dotfiles/.config/niri/config.kdl
+index 35ac843..192ea9e 100644
 --- a/dotfiles/.config/niri/config.kdl
 +++ b/dotfiles/.config/niri/config.kdl
-@@ -98,6 +98,28 @@
+@@ -18,10 +18,13 @@ input {
+             // For example:
+             // layout "us,ru"
+             // options "grp:win_space_toggle,compose:ralt,ctrl:nocaps"
+-            layout "wlr"
+-            variant "dvorak"
++            layout "us,wlr"
++            variant ",dvorak"
+             options "numpad:mac"
+         }
++
++        device-layout "Apple MTP keyboard" layout=1
++        device-layout "wlr usb-switch host-facing pico Keyboard" layout=0
+     }
+ 
+     // Next sections include libinput settings.
+@@ -98,6 +101,28 @@ output "Apple Computer Inc Color LCD Unknown" {
      background-color "#181926"  // crust
  }
  
@@ -30,7 +47,7 @@ diff --git a/dotfiles/.config/niri/config.kdl b/dotfiles/.config/niri/config.kdl
  output "Acer Technologies XZ242Q Unknown" {
      off
      mode "1920x1080"
-@@ -329,17 +351,17 @@
+@@ -329,17 +354,17 @@ binds {
      Mod+Shift+Slash { show-hotkey-overlay; }
  
      // Suggested binds for running programs: terminal, app launcher, screen locker.
@@ -52,7 +69,7 @@ diff --git a/dotfiles/.config/niri/config.kdl b/dotfiles/.config/niri/config.kdl
  
      // You can also use a shell. Do this if you need pipes, multiple commands, etc.
      // Note: the entire command goes as a single argument in the end.
-@@ -598,7 +620,7 @@
+@@ -598,7 +623,7 @@ binds {
      Ctrl+Shift+XF86Launch8 { fullscreen-window; }        // F17 = fullscreen
      Ctrl+Shift+XF86Launch9 { toggle-window-floating; }   // F18 = float
      Ctrl+Shift+F19 { close-window; }                     // F19 = close
@@ -61,7 +78,7 @@ diff --git a/dotfiles/.config/niri/config.kdl b/dotfiles/.config/niri/config.kdl
      Ctrl+Shift+XF86TouchpadToggle { maximize-column; }   // F21 = zoom
  
      // --- One-shot: Workspace scope (Ctrl+Shift+Alt base) ---
-@@ -637,7 +659,9 @@
+@@ -637,7 +662,9 @@ binds {
  }
  
  environment {
