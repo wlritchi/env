@@ -17,6 +17,7 @@ in
     ./common.nix
     ./systemd-services.nix
     ./librewolf-extension.nix
+    ./yubikey-desktop.nix
   ]
   ++ hostImports;
 

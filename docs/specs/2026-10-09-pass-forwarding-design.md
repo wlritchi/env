@@ -239,7 +239,7 @@ separate from the Assuan code, so that the age variant can use them.
 ## Implementation (2026-10-09)
 
 Steps 1 and 2 of the plan are done: `src/wlrenv/pass_fwd/`, the `wlr-pass-fwd` command,
-`dotfiles/.config/systemd/user/pass-fwd.service`, and `bin/ssh/sshx`. Differences from the
+the `pass-fwd` user service in `machines/yubikey-desktop.nix`, and `bin/ssh/sshx`. Differences from the
 design above:
 
 - The remote socket is `/tmp/pass-fwd.<random>.sock`, new for each connection, so that a stale
