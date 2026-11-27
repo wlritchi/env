@@ -255,12 +255,13 @@ in
           # Bypass Paywalls Clean is not on AMO. Its gitflic.ru update manifest
           # has no hashes, and LibreWolf does not require signed extensions,
           # so pin the XPI by hash and turn off its updates. To update, change
-          # the version and hash.
+          # the version and hash. Upstream deletes old releases, so a machine
+          # without the XPI in its store cannot build an old pin.
           id = "magnolia@12.34";
           xpi = pkgs.fetchurl {
-            name = "bypass_paywalls_clean-4.4.8.0.xpi";
-            url = "https://gitflic.ru/project/magnolia1234/bpc_uploads/blob/raw?file=bypass_paywalls_clean-4.4.8.0.xpi";
-            hash = "sha256-uAqFscdXGhqAP8v7S1Ix3Xw+EsEuV+JwOEXaAzcVlq0=";
+            name = "bypass_paywalls_clean-4.5.0.3.xpi";
+            url = "https://gitflic.ru/project/magnolia1234/bpc_uploads/blob/raw?file=bypass_paywalls_clean-4.5.0.3.xpi";
+            hash = "sha256-VEJDEmk/aRprcocGtdcxkgv6oKlsPMTm3rvshcjiPRQ=";
           };
         }
         {
