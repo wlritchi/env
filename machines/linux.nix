@@ -10,13 +10,13 @@
 let
   hostModule = ./hosts + "/${hostname}.nix";
   hostImports = lib.optional (builtins.pathExists hostModule) hostModule;
-  niri-spacer = pkgs.callPackage ./pkgs/niri-spacer.nix { };
 in
 {
   imports = [
     ./common.nix
     ./systemd-services.nix
     ./librewolf-extension.nix
+    ./niri-spacer.nix
     ./yubikey-desktop.nix
   ]
   ++ hostImports;
@@ -27,15 +27,11 @@ in
     "rook-ceph"
   ];
 
-  home.packages =
-    (with pkgs; [
-      cargo-llvm-cov # broken on Darwin; only used for niri-spacer coverage (Linux-only)
-      mold-unwrapped # not `mold`: the bintools wrapper propagates glibc-bin, shadowing Arch's locale/localedef
-      rclone
-    ])
-    ++ [
-      niri-spacer
-    ];
+  home.packages = with pkgs; [
+    cargo-llvm-cov # broken on Darwin; only used for niri-spacer coverage (Linux-only)
+    mold-unwrapped # not `mold`: the bintools wrapper propagates glibc-bin, shadowing Arch's locale/localedef
+    rclone
+  ];
 
   home.username = username;
   home.homeDirectory = "/home/${username}";

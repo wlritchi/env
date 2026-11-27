@@ -27,7 +27,7 @@ When using this repository's flake, dependencies are automatically provided by t
 ## Building
 
 ### With wlrenv (recommended)
-If using this repository, niri-spacer is built automatically:
+If using this repository, set `custom.niri-spacer.enable = true` in the host module, then rebuild:
 ```bash
 wlr-nix-rebuild
 ```
