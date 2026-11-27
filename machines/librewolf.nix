@@ -255,10 +255,9 @@ in
         }
         {
           # Bypass Paywalls Clean is not on AMO. Its gitflic.ru update manifest
-          # has no hashes, and LibreWolf does not require signed extensions,
-          # so pin the XPI by hash and turn off its updates. To update, change
-          # the version and hash. Upstream deletes old releases, so a machine
-          # without the XPI in its store cannot build an old pin.
+          # has no hashes, so pin the XPI by hash and turn off its updates. To
+          # update, change the version and hash. Upstream deletes old releases,
+          # so a machine without the XPI in its store cannot build an old pin.
           id = "magnolia@12.34";
           xpi = pkgs.fetchurl {
             name = "bypass_paywalls_clean-4.5.0.3.xpi";
@@ -311,6 +310,10 @@ in
             "browser.toolbars.bookmarks.visibility" = "never";
             "view_source.wrap_long_lines" = true;
             "extensions.activeThemeID" = catppuccin-theme.extensionId;
+            # LibreWolf keeps Firefox's default of true. Without this, Firefox
+            # does not install the unsigned XPIs built here (the theme,
+            # cookies.txt, and the workspace tracker).
+            "xpinstall.signatures.required" = false;
             # Strict tracking protection without the site-compatibility exceptions
             "privacy.trackingprotection.allow_list.baseline.enabled" = false;
           };
