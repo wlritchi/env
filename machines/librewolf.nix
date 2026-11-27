@@ -276,8 +276,8 @@ in
         enable = true;
 
         # Baked into the nixpkgs wrapper's distribution/policies.json. With a
-        # distro-packaged LibreWolf, librewolf-extension.nix writes the
-        # policies to ~/.librewolf/policies/policies.json instead.
+        # distro-packaged LibreWolf, librewolf-extension.nix merges them with
+        # the stock policies for /etc/librewolf/policies/policies.json instead.
         policies.ExtensionSettings = lib.listToAttrs (
           map (e: lib.nameValuePair e.id (extensionPolicy e)) (
             cfg.extensions.left ++ cfg.extensions.right ++ cfg.extensions.unpinned

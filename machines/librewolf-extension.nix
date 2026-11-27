@@ -66,24 +66,60 @@ let
     text = builtins.toJSON { inherit (librewolf) policies; };
   };
 
+  policiesPath = "${config.home.homeDirectory}/.librewolf/policies/policies.json";
+
+  # LibreWolf reads policies only from /etc/librewolf/policies/policies.json
+  # or, if that file does not exist, from the policies.json in its install
+  # directory. It does not merge the two, so the file in /etc must also
+  # contain the stock policies of the distro package.
+  mergePolicies = pkgs.writeShellApplication {
+    name = "wlr-librewolf-merge-policies";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    text = ''
+      distro=/usr/lib/librewolf/distribution/policies.json
+      managed=${librewolfPolicies}/policies.json
+      out=${lib.escapeShellArg policiesPath}
+      etc=/etc/librewolf/policies/policies.json
+
+      mkdir -p "$(dirname "$out")"
+      tmp="$(mktemp "$out.XXXXXX")"
+      if [ -r "$distro" ]; then
+          jq -s '.[0] * .[1]' "$distro" "$managed" >"$tmp"
+      else
+          echo "warning: $distro not found; LibreWolf's stock policies are not included" >&2
+          cp "$managed" "$tmp"
+      fi
+      chmod 644 "$tmp"
+      mv -f "$tmp" "$out"
+
+      if [ "$(readlink -f "$etc")" != "$(readlink -f "$out")" ]; then
+          echo "LibreWolf does not read $out until you link it into /etc:" >&2
+          echo "  sudo mkdir -p ''${etc%/*} && sudo ln -sf $out $etc" >&2
+      fi
+    '';
+  };
+
 in
 {
   # Install the extension XPI to the wlrenv build directory
   home.file.".wlrenv/build/librewolf-workspace-tracker/librewolf-workspace-tracker.xpi".source =
     "${librewolf-workspace-tracker}/librewolf-workspace-tracker.xpi";
 
-  # Install LibreWolf policies for automatic extension installation. Firefox's
-  # policy engine does not merge ExtensionSettings across sources, so when
-  # programs.librewolf supplies the browser package (librewolf.nix), the entry
-  # must go through its policies option (merged into the wrapper's
-  # policies.json) and the user-level file must be absent. The user-level file
-  # is only for a distro-packaged LibreWolf.
+  # Install LibreWolf policies for automatic extension installation. When
+  # programs.librewolf supplies the browser package (librewolf.nix), the
+  # wrapper puts these policies in its own policies.json. A distro-packaged
+  # LibreWolf reads the merged file only through a link from /etc, which the
+  # activation script tells you to make. The file is regenerated on each
+  # rebuild, so it does not follow a change to the stock policies until then.
   programs.librewolf.policies.ExtensionSettings = extensionSettings;
-  home.file.".librewolf/policies/policies.json" =
-    lib.mkIf (!librewolf.enable || librewolf.finalPackage == null)
-      {
-        source = "${librewolfPolicies}/policies.json";
-      };
+  home.activation.librewolfPolicies = lib.mkIf (!librewolf.enable || librewolf.finalPackage == null) (
+    lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+      run ${lib.getExe mergePolicies}
+    ''
+  );
 
   # Install native messaging manifest
   # LibreWolf looks for native messaging hosts in ~/.librewolf/native-messaging-hosts/
