@@ -97,4 +97,5 @@ On macOS, `wlr-nix-rebuild` also runs nix-darwin (via `darwin-rebuild`) for syst
 After each session, Claude should update this file with any important learnings about working with this repository.
 
 - **Commit signing is required**: This repo syncs across multiple machines that verify signatures. Do not use `--no-gpg-sign`; wait for the user to have their Yubikey available if signing fails.
+- **FreeCAD preferences**: set them in `_WLR_SETTINGS` in `dotfiles/.local/share/FreeCAD/v1-1/Mod/WlrPrefs/Init.py`, not in `user.cfg` (FreeCAD rewrites that file on each exit, with recent files and window layout). FreeCAD runs `Init.py` with `exec()` and separate globals and locals, so a function in that file cannot see its module-level names. To test, run `freecadcmd --user-cfg COPY -c ...` on a copy, because `freecadcmd` also saves `user.cfg` on exit.
 - **Neovim plugin updates**: When updating nvim plugin configurations, ask the user to open nvim and let Lazy sync/update before committing. This ensures `lazy-lock.json` is updated with the correct plugin versions.
