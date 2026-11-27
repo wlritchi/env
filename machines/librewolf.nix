@@ -16,6 +16,8 @@ let
 
   cookies-txt = pkgs.callPackage ./pkgs/cookies-txt.nix { };
 
+  catppuccin-theme = pkgs.callPackage ./pkgs/catppuccin-librewolf-theme.nix { };
+
   hideTabsCss = if pkgs.stdenv.isDarwin then "hide_tabs_toolbar_osx.css" else "hide_tabs_toolbar.css";
 
   # Firefox 134+ renamed the :root attribute tabsintitlebar -> customtitlebar,
@@ -268,6 +270,10 @@ in
           id = cookies-txt.extensionId;
           xpi = cookies-txt;
         }
+        {
+          id = catppuccin-theme.extensionId;
+          xpi = catppuccin-theme;
+        }
       ];
     };
 
@@ -304,6 +310,7 @@ in
             "browser.sessionstore.restore_pinned_tabs_on_demand" = true;
             "browser.toolbars.bookmarks.visibility" = "never";
             "view_source.wrap_long_lines" = true;
+            "extensions.activeThemeID" = catppuccin-theme.extensionId;
             # Strict tracking protection without the site-compatibility exceptions
             "privacy.trackingprotection.allow_list.baseline.enabled" = false;
           };
