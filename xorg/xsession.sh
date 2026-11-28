@@ -23,10 +23,6 @@ first_cmd() {
 
 cmd_exists qt5ct && export QT_QPA_PLATFORMTHEME=qt5ct
 
-if editor="$(first_cmd subl3 subl)"; then
-    export EDITOR="$editor -nw"
-fi
-
 if browser="$(first_cmd librewolf firefox chromium google-chrome-stable)"; then
     export BROWSER="$browser"
 fi

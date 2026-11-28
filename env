@@ -5,3 +5,10 @@ export AUTO_INIT_TCG=
 export MINICOM='-c on'
 export K9S_CONFIG_DIR=~/.config/k9s
 export MOSH_SERVER_NETWORK_TMOUT=604800  # 7 days
+# Programs exec $EDITOR directly, so the vim -> nvim shell alias does not apply.
+if command -v nvim >/dev/null 2>&1; then
+    export EDITOR=nvim
+else
+    export EDITOR=vim
+fi
+export VISUAL="$EDITOR"
