@@ -70,6 +70,13 @@ window#waybar {
     color: #ed8796;  /* red */
 }
 
+#custom-dock-power.alert {
+    background: #ed8796;  /* red */
+    color: #1e2030;  /* mantle */
+    font-weight: bold;
+    padding: 0 0.5em;
+    margin-right: 0.5em;
+}
 
 #custom-weather {
     padding-left: 0.25em;
