@@ -7,7 +7,7 @@
 import FreeCAD as App
 
 _WLR_SETTINGS: dict[str, dict[str, bool | int | float | str]] = {
-    "BaseApp/Preferences/Shortcut/Settings": {
+    "BaseApp/Preferences/Shortcut": {
         "Std_Delete": "Backspace",
     },
 }
