@@ -64,6 +64,7 @@ packages = [
 [tool.ty.src]
 exclude = [
     "dotfiles/.config/ptpython",  # ptpython not in project deps
+    "dotfiles/.local/share/FreeCAD",  # FreeCAD module exists only inside FreeCAD
 ]
 
 [tool.mypy]
@@ -80,6 +81,7 @@ exclude = [
     "**/__pycache__",
     ".venv",
     "dotfiles/.config/ptpython",  # ptpython not in project deps
+    "dotfiles/.local/share/FreeCAD",  # FreeCAD module exists only inside FreeCAD
 ]
 pythonVersion = "3.12"
 typeCheckingMode = "basic"
