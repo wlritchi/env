@@ -11,6 +11,8 @@
 #   uses the local YubiKey (see docs/specs/2026-10-09-pass-forwarding-design.md).
 # - wlr-fwd links, which point SSH_AUTH_SOCK at the agents of the machine that
 #   the user is at.
+# - pinentry-wayprompt for gpg-agent and pass-fwd. The pinentry that Arch
+#   selects is a normal window, which niri tiles.
 {
   config,
   lib,
@@ -22,6 +24,7 @@ let
   cfg = config.custom.yubikey-desktop;
   wlrFwd = "${config.home.homeDirectory}/.wlrenv/bin/ssh/wlr-fwd";
   lifetime = lib.optionalString (cfg.sshKeyLifetime != null) " -t ${toString cfg.sshKeyLifetime}";
+  pinentry = "${pkgs.wayprompt}/bin/pinentry-wayprompt";
   # ssh-agent asks with SSH_ASKPASS_PROMPT=confirm for keys added with -c, and
   # with SSH_ASKPASS_PROMPT=none to tell the user to touch the key.
   askpass = pkgs.writeShellScript "wlr-ssh-askpass" ''
@@ -67,6 +70,14 @@ in
       SSH_ASKPASS = "${askpass}";
     };
 
+    # Not services.gpg-agent: it adds its own socket units, which would replace
+    # the distro units. pass-fwd connects to the extra socket of the distro units.
+    # A running gpg-agent reads this file again only after
+    # `gpgconf --reload gpg-agent`.
+    home.file.".gnupg/gpg-agent.conf".text = ''
+      pinentry-program ${pinentry}
+    '';
+
     # The confirmation dialogs need the Wayland session.
     systemd.user.services.ssh-agent-fwd = {
       Unit = {
@@ -107,7 +118,7 @@ in
         After = [ "graphical-session.target" ];
       };
       Service = {
-        ExecStart = "%h/.local/bin/wlr-pass-fwd serve";
+        ExecStart = "%h/.local/bin/wlr-pass-fwd serve --pinentry ${pinentry}";
         Restart = "on-failure";
       };
       Install.WantedBy = [ "graphical-session.target" ];
