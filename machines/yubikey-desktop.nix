@@ -72,11 +72,14 @@ in
 
     # Not services.gpg-agent: it adds its own socket units, which would replace
     # the distro units. pass-fwd connects to the extra socket of the distro units.
-    # A running gpg-agent reads this file again only after
-    # `gpgconf --reload gpg-agent`.
-    home.file.".gnupg/gpg-agent.conf".text = ''
-      pinentry-program ${pinentry}
-    '';
+    # gpg-agent reads this file only when it starts or reloads. Without a reload,
+    # it keeps the old pinentry path, which a garbage collection can remove.
+    home.file.".gnupg/gpg-agent.conf" = {
+      text = ''
+        pinentry-program ${pinentry}
+      '';
+      onChange = "${pkgs.gnupg}/bin/gpgconf --reload gpg-agent";
+    };
 
     # The confirmation dialogs need the Wayland session.
     systemd.user.services.ssh-agent-fwd = {
