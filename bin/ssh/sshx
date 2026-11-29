@@ -3,31 +3,36 @@ set -euo pipefail
 
 # ssh wrapper to apply several fixes:
 # - if running inside tmux, set WLR_TMUX=n on the remote to avoid tmux-in-tmux
-# - if ssh-sk-helper socket is available for forwarding, reconfigure the remote to use it
+# - forward the ssh-agent whose keys need a confirmation on this machine, and point git on the
+#   remote at the public key file of the signing key
 # - if pass-fwd is running, forward its socket for the host so that pass on the remote can
 #   decrypt with the local YubiKey (see docs/specs/2026-10-09-pass-forwarding-design.md)
+# docs/specs/2026-11-29-agent-selection-design.md describes which agents these are, also when
+# this machine is itself a remote of the user's machine.
+#
+# Usage: sshx [--exec COMMAND] [ssh options] HOST
+# --exec runs the shell command COMMAND on the remote in place of the login shell.
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fwd="$script_dir/wlr-fwd"
+
+remote_exec=
+if [ "${1:-}" = --exec ]; then
+    if [ $# -lt 2 ]; then
+        echo "sshx: --exec needs a command" >&2
+        exit 2
+    fi
+    remote_exec="$2"
+    shift 2
+fi
 
 apply_tmux_fix=
-apply_sk_helper=
-apply_pass_fwd=
-if [ -n "${TMUX:-}" ]; then
+if [ -n "${TMUX:-}" ] && [ -z "$remote_exec" ]; then
     apply_tmux_fix=y
-fi
-if command -v systemctl >/dev/null && systemctl --user status ssh-sk-helper.socket >/dev/null 2>&1; then
-    apply_sk_helper=y
-fi
-if command -v wlr-pass-fwd >/dev/null; then
-    apply_pass_fwd=y
-fi
-
-if [ -z "$apply_tmux_fix$apply_sk_helper$apply_pass_fwd" ]; then
-    # nothing to do, run ssh directly
-    exec ssh "$@"
 fi
 
 # parse known args to ssh
 has_pty_arg=
-has_cmd=
 while getopts ":46AaB:b:Cc:D:E:e:F:fGgI:i:J:KkL:l:Mm:NnO:o:p:Q:qR:S:sTtVvW:w:XxYy" o; do
     case "$o" in
         t|T)
@@ -46,44 +51,66 @@ args=()
 for arg in "${@:1:$OPTIND}"; do
     args+=("$arg")
 done
+
+# Load the keys into the agents of this machine first, so that the passphrase prompt is here and
+# not on the remote. If the user is at another machine, its agents are already in use.
+if [ "$("$fwd" kind 2>/dev/null || echo local)" = local ]; then
+    "$script_dir/wlr-ssh-add" || true
+fi
+agent_sock="$("$fwd" forward-socket 2>/dev/null || true)"
+
+# pass-fwd identifies the remote by the local socket, so use the host name that ssh
+# verifies the host key for.
+pass_fwd_sock=
+pass_fwd_host="$(ssh -G "${args[@]}" 2>/dev/null | awk '$1 == "hostname" { print $2; exit }')"
+if [ -n "$pass_fwd_host" ]; then
+    pass_fwd_sock="$("$fwd" gpg-forward-socket "$pass_fwd_host" 2>/dev/null || true)"
+fi
+
+if [ -z "$apply_tmux_fix$agent_sock$pass_fwd_sock$remote_exec" ]; then
+    # nothing to do, run ssh directly
+    exec ssh "$@"
+fi
+
 if [ -z "$has_pty_arg" ]; then
     args+=("-t") # unclear how this would even work without -t
 fi
 
-cmd='"$SHELL"'  # TODO support passing command to the shell?
+cmd='"$SHELL"'
+if [ -n "$remote_exec" ]; then
+    cmd="$remote_exec"
+fi
 cleanup=''
 if [ -n "$apply_tmux_fix" ]; then
     cmd="export WLR_TMUX=n; $cmd"
 fi
-if [ -n "$apply_sk_helper" ]; then
-    port="$((RANDOM%32768+32768))"  # pick a random port to forward
+if [ -n "$agent_sock" ]; then
     # TODO figure out how to identify which one's actually used
-    identity_file="$(grep -he '^IdentityFile ' "$HOME/.ssh/config.d/identities" "$HOME/.ssh/config" | head -n1 | cut -c14- || true)"
-    if [ -n "$identity_file" ]; then
+    identity_file="$(grep -he '^IdentityFile ' "$HOME/.ssh/config.d/identities" "$HOME/.ssh/config" 2>/dev/null | head -n1 | cut -c14- || true)"
+    if [ -n "$identity_file" ] && [ -f "${identity_file/#\~/$HOME}.pub" ]; then
         hash="$(sha256sum "${identity_file/#\~/$HOME}.pub" | cut -c-64)"
         # locate corresponding file, patch git config via env
         cmd='shopt -s nullglob; for file in "$HOME/.ssh/"*.pub; do if [ "$(sha256sum "$file" | cut -c-64)" == "'$hash'" ]; then eval "export GIT_CONFIG_KEY_${GIT_CONFIG_COUNT:-0}=gpg.format; export GIT_CONFIG_VALUE_${GIT_CONFIG_COUNT:-0}=ssh; export GIT_CONFIG_KEY_$((GIT_CONFIG_COUNT+1))=user.signingKey; export GIT_CONFIG_VALUE_$((GIT_CONFIG_COUNT+1))=${file@Q}"; export GIT_CONFIG_COUNT="$((GIT_CONFIG_COUNT+2))"; break; fi; done; '"$cmd"
     fi
-    cmd='tmpdir=$(mktemp -d); echo "nc localhost '$port' 2>/dev/null" >"$tmpdir/ssh-sk-helper"; chmod +x "$tmpdir/ssh-sk-helper"; export SSH_SK_HELPER="$tmpdir/ssh-sk-helper"; '"$cmd"
-    cleanup+='rm -r "$tmpdir"; '
-    args+=(-R "$port:localhost:19191")
+    args+=(-o "ForwardAgent=$agent_sock")
 fi
-if [ -n "$apply_pass_fwd" ]; then
-    # pass-fwd identifies the remote by the local socket, so use the host name that ssh
-    # verifies the host key for.
-    pass_fwd_host="$(ssh -G "${args[@]}" 2>/dev/null | awk '$1 == "hostname" { print $2; exit }')"
-    if pass_fwd_sock="$(wlr-pass-fwd socket "$pass_fwd_host" 2>/dev/null)"; then
-        # Use a new remote path for each connection. A stale socket from an earlier
-        # connection blocks the bind unless sshd has StreamLocalBindUnlink.
-        remote_sock="/tmp/pass-fwd.$(od -An -N8 -tx8 /dev/urandom | tr -d ' \n').sock"
-        # Point the agent socket of ~/.gnupg-fwd (made by wlr-pass-fwd-home) at the
-        # forward, and make only pass use that home directory.
-        # Tell the user if the forward is there but the remote cannot use it, so that a
-        # failed pass command has an explanation.
-        cmd='pf_sock='"$remote_sock"'; pf_link=; if [ -S "$pf_sock" ]; then if [ -d "$HOME/.gnupg-fwd" ] && pf_link="$(gpgconf --homedir "$HOME/.gnupg-fwd" --list-dirs agent-socket 2>/dev/null)"; then ln -sfn "$pf_sock" "$pf_link"; export PASSWORD_STORE_GPG_OPTS="${PASSWORD_STORE_GPG_OPTS:+$PASSWORD_STORE_GPG_OPTS }--homedir $HOME/.gnupg-fwd"; else pf_link=; echo "pass-fwd: forward available, but ~/.gnupg-fwd or gpgconf is missing, so pass uses the gpg setup of this machine" >&2; fi; fi; '"$cmd"
-        cleanup+='if [ -n "$pf_link" ] && [ "$(readlink "$pf_link")" = "$pf_sock" ]; then rm -f "$pf_link"; fi; rm -f "$pf_sock"; '
-        args+=(-R "$remote_sock:$pass_fwd_sock")
-    fi
+if [ -n "$pass_fwd_sock" ]; then
+    # Use a new remote path for each connection. A stale socket from an earlier
+    # connection blocks the bind unless sshd has StreamLocalBindUnlink.
+    remote_sock="/tmp/pass-fwd.$(od -An -N8 -tx8 /dev/urandom | tr -d ' \n').sock"
+    # pass uses the home directory ~/.gnupg-fwd (made by wlr-pass-fwd-home). With wlr-fwd on
+    # the remote, its agent socket is a link that wlr-fwd points at the forward. On an older
+    # remote, point it at the forward here.
+    # Tell the user if the forward is there but the remote cannot use it, so that a
+    # failed pass command has an explanation.
+    cmd='pf_sock='"$remote_sock"'; pf_link=; if [ -S "$pf_sock" ]; then export WLR_FWD_GPG_SOCK="$pf_sock"; if [ -d "$HOME/.gnupg-fwd" ] && command -v gpgconf >/dev/null 2>&1; then export PASSWORD_STORE_GPG_OPTS="${PASSWORD_STORE_GPG_OPTS:+$PASSWORD_STORE_GPG_OPTS }--homedir $HOME/.gnupg-fwd"; if [ ! -x "$HOME/.wlrenv/bin/ssh/wlr-fwd" ] && pf_link="$(gpgconf --homedir "$HOME/.gnupg-fwd" --list-dirs agent-socket 2>/dev/null)"; then ln -sfn "$pf_sock" "$pf_link"; else pf_link=; fi; else echo "pass-fwd: forward available, but ~/.gnupg-fwd or gpgconf is missing, so pass uses the gpg setup of this machine" >&2; fi; fi; '"$cmd"
+    cleanup+='if [ -n "$pf_link" ] && [ "$(readlink "$pf_link")" = "$pf_sock" ]; then rm -f "$pf_link"; fi; rm -f "$pf_sock"; '
+    args+=(-R "$remote_sock:$pass_fwd_sock")
+fi
+if [ -n "$agent_sock$pass_fwd_sock" ]; then
+    # Make this connection the selected client on the remote, for its tmux panes and services.
+    cmd='wlr_fwd="$HOME/.wlrenv/bin/ssh/wlr-fwd"; if [ -x "$wlr_fwd" ]; then "$wlr_fwd" session-start "$$" || true; fi; '"$cmd"
+    cleanup+='if [ -x "$wlr_fwd" ]; then "$wlr_fwd" session-end "$$" || true; fi; '
 fi
 if [ -n "$cleanup" ]; then
     cmd="cleanup() { $cleanup}; trap cleanup EXIT; $cmd"

@@ -647,6 +647,15 @@ environment {
     WLR_FIRST_SHELL null
     TMUX null
     ZELLIJ null
+    // Terminals are local clients for agent selection
+    // (docs/specs/2026-11-29-agent-selection-design.md)
+    SSH_CONNECTION null
+    SSH_CLIENT null
+    SSH_TTY null
+    SSH_SK_HELPER null
+    WLR_FWD_GPG_SOCK null
+    WLR_FWD_KIND null
+    GIT_CONFIG_COUNT null
 }
 
 spawn-at-startup "bash" "-c" "command -v niri-spacer && niri-spacer"

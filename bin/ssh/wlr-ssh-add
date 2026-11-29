@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Load SSH keys into the local agent, and with a confirmation constraint (ssh-add -c) into the
+# forwarding agent that sshx forwards (see docs/specs/2026-11-29-agent-selection-design.md).
+# Ask for each passphrase once.
+#
+# Usage: wlr-ssh-add [KEY...]
+# Without KEY, load the IdentityFile keys of ~/.ssh/config and ~/.ssh/config.d/ that exist. Load
+# each key only into the agents that do not have it.
+#
+# Dependencies: ssh-add, ssh-keygen; SSH_ASKPASS with a display, or a terminal
+
+# ssh-add runs this script as its SSH_ASKPASS. ssh-add asks again after a wrong passphrase;
+# an empty answer makes it stop.
+if [ "${WLR_SSH_ADD_ASKPASS:-}" = 1 ]; then
+    case "${1:-}" in
+        Bad\ passphrase*) echo ;;
+        *) printf '%s\n' "${WLR_SSH_ADD_SECRET:-}" ;;
+    esac
+    exit 0
+fi
+
+self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
+fwd="${self%/*}/wlr-fwd"
+
+config_keys() {
+    local file
+    for file in "$HOME/.ssh/config" "$HOME/.ssh/config.d/"*; do
+        [ -f "$file" ] || continue
+        awk 'tolower($1) == "identityfile" { print $2 }' "$file"
+    done | sed "s|^~/|$HOME/|" | awk '!seen[$0]++'
+}
+
+has_key() {
+    local socket="$1" fingerprint="$2"
+    SSH_AUTH_SOCK="$socket" ssh-add -l 2>/dev/null | awk '{ print $2 }' | grep -qxF "$fingerprint"
+}
+
+ask_passphrase() {
+    local prompt="$1" answer
+    if [ -n "${SSH_ASKPASS:-}" ] && [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] \
+        && { [ -z "${SSH_CONNECTION:-}" ] || [ -n "${TMUX:-}" ]; }; then
+        "$SSH_ASKPASS" "$prompt"
+        return
+    fi
+    if ! { exec 3<>/dev/tty; } 2>/dev/null; then
+        echo "wlr-ssh-add: no display or terminal for the passphrase prompt" >&2
+        return 1
+    fi
+    printf '%s ' "$prompt" >&3
+    IFS= read -rs answer <&3
+    printf '\n' >&3
+    exec 3>&-
+    printf '%s\n' "$answer"
+}
+
+add_key() {
+    local socket="$1" key="$2" secret="$3"
+    shift 3
+    SSH_AUTH_SOCK="$socket" SSH_ASKPASS="$self" SSH_ASKPASS_REQUIRE=force \
+        WLR_SSH_ADD_ASKPASS=1 WLR_SSH_ADD_SECRET="$secret" \
+        ssh-add -q "$@" "$key" </dev/null 2>/dev/null
+}
+
+load_key() {
+    local key="$1" public fingerprint secret attempt
+    local -a sockets=() options=()
+    public="$key.pub"
+    [ -f "$public" ] || public="$key"
+    fingerprint="$(ssh-keygen -lf "$public" 2>/dev/null | awk '{ print $2 }')"
+    if [ -z "$fingerprint" ]; then
+        echo "wlr-ssh-add: cannot read the fingerprint of $key" >&2
+        return 1
+    fi
+    if [ -S "$local_agent" ] && ! has_key "$local_agent" "$fingerprint"; then
+        sockets+=("$local_agent")
+        options+=("")
+    fi
+    if [ -S "$forwarding_agent" ] && [ "$forwarding_agent" != "$local_agent" ] \
+        && ! has_key "$forwarding_agent" "$fingerprint"; then
+        sockets+=("$forwarding_agent")
+        options+=("-c")
+    fi
+    [ ${#sockets[@]} -gt 0 ] || return 0
+
+    secret=
+    if ! ssh-keygen -y -P '' -f "$key" >/dev/null 2>&1; then
+        for attempt in 1 2 3; do
+            secret="$(ask_passphrase "Enter passphrase for $key:")" || return 1
+            # The first agent checks the passphrase.
+            if add_key "${sockets[0]}" "$key" "$secret" ${options[0]:+"${options[0]}"}; then
+                break
+            fi
+            if [ "$attempt" = 3 ]; then
+                echo "wlr-ssh-add: wrong passphrase for $key" >&2
+                return 1
+            fi
+        done
+    elif ! add_key "${sockets[0]}" "$key" "" ${options[0]:+"${options[0]}"}; then
+        echo "wlr-ssh-add: could not add $key" >&2
+        return 1
+    fi
+    if [ ${#sockets[@]} -gt 1 ] && ! add_key "${sockets[1]}" "$key" "$secret" ${options[1]:+"${options[1]}"}; then
+        echo "wlr-ssh-add: could not add $key to ${sockets[1]}" >&2
+        return 1
+    fi
+}
+
+local_agent="$("$fwd" local-socket ssh)"
+forwarding_agent="$("$fwd" local-socket ssh-fwd)"
+
+keys=("$@")
+if [ ${#keys[@]} -eq 0 ]; then
+    while IFS= read -r key; do
+        [ -f "$key" ] && keys+=("$key")
+    done < <(config_keys)
+fi
+
+status=0
+for key in "${keys[@]}"; do
+    load_key "$key" || status=1
+done
+exit "$status"

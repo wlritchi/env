@@ -243,12 +243,12 @@ the `pass-fwd` user service in `machines/yubikey-desktop.nix`, and `bin/ssh/sshx
 design above:
 
 - The remote socket is `/tmp/pass-fwd.<random>.sock`, new for each connection, so that a stale
-  socket cannot block the bind. `sshx` points the agent socket of `~/.gnupg-fwd` at it and removes
-  both when the session ends.
+  socket cannot block the bind. `sshx` gives it to `wlr-fwd` on the remote, which points the agent
+  socket of `~/.gnupg-fwd` at it, and removes it when the session ends.
 - `sshx` sets `PASSWORD_STORE_GPG_OPTS="--homedir $HOME/.gnupg-fwd"`, not `GNUPGHOME`, so only
-  pass uses the forward. `tmux` copies this variable into new and attached sessions
-  (`update-environment` in `dotfiles/.tmux.conf`). Without that, a remote `tmux new-session` gets
-  the environment of the tmux server.
+  pass uses the forward. In tmux, `PASSWORD_STORE_GPG_OPTS` is always set, and the agent socket of
+  `~/.gnupg-fwd` follows the client that the user is at
+  (`docs/specs/2026-11-29-agent-selection-design.md`).
 - The daemon accepts only the card slots whose touch policy is `on` or `permanent`
   (`gpg --card-status`). It refuses keys on disk, the `cached` touch modes, and other cards.
 - The ciphertext must have the exact form `(enc-val (ecdh (s ...) (e ...)))`. A form with
@@ -262,9 +262,3 @@ design above:
   public repo is published, and the keys name devices and the secwrap meta key. Thus key changes,
   such as an extended expiry date or a rotated secwrap meta key, reach all machines with the next
   update.
-
-## Related issue
-
-The `sshx` forward for `ssh-sk-helper` uses a random TCP port on the remote's localhost. Any user on
-the remote can connect to it (each operation still needs a touch), and the port is not checked for
-collisions. A Unix socket forward, as above, fixes both.

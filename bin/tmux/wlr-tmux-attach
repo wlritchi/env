@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Entry point to tmux for terminals (env.bash), sshen, and moshen
+# (see docs/specs/2026-11-29-agent-selection-design.md). Record what this connection forwards,
+# so that tmux can point the agent links at it, and run tmux without the per-connection
+# variables, so that a server that starts here gets a clean global environment.
+#
+# Usage: wlr-tmux-attach [tmux new-session options...]
+# For example `wlr-tmux-attach -A -s main` attaches to the session main or makes it.
+#
+# Dependencies: tmux
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../../lib/wlr-tmux.bash
+source "$script_dir/../../lib/wlr-tmux.bash"
+
+if ! tmux_bin="$(wlr_find_tmux)"; then
+    echo "wlr-tmux-attach: tmux not found" >&2
+    exit 127
+fi
+
+# tmux runs with the PID of this process, because exec keeps it.
+"$script_dir/../ssh/wlr-fwd" register "$$" || true
+
+if ! "$tmux_bin" list-sessions >/dev/null 2>&1; then
+    "$script_dir/wlr-fix-tmux-resurrect" >/dev/null 2>&1 || true
+fi
+
+exec "${wlr_tmux_clean_env[@]}" "$tmux_bin" new-session "$@"

@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
+# Attach to (or make) a tmux session on HOST, through sshx so that the session can use the agents
+# of this machine (see docs/specs/2026-11-29-agent-selection-design.md).
+
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
     printf 'Usage: %s HOST [SESSION_NAME]
 ' "$0" >&2
@@ -10,4 +13,7 @@ fi
 host="$1"
 session_name="${2:-main}"
 
-ssh -t "$host" -- sh -c 'command -v tmux >/dev/null 2>&1 || exec bash; command -v wlr-fix-tmux-resurrect >/dev/null 2>&1 && wlr-fix-tmux-resurrect; tmux new -As '"${session_name@Q}"
+# The remote command runs with the PATH of sshd, so call the wlrenv scripts by path.
+remote='attach="$HOME/.wlrenv/bin/tmux/wlr-tmux-attach"; if [ -x "$attach" ]; then "$attach" -A -s '"${session_name@Q}"'; elif command -v tmux >/dev/null 2>&1; then tmux new -As '"${session_name@Q}"'; else "$SHELL"; fi'
+
+exec "${BASH_SOURCE[0]%/*}/sshx" --exec "$remote" "$host"

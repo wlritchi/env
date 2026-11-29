@@ -236,7 +236,7 @@ if [ -n "$wlr_interactive" ]; then
     if [ -z "$WLR_NAMED_TERM" ] && term="$(wlr_detect_named_term)"; then
         print_status
         export WLR_NAMED_TERM="$term"
-        wlr_exec tmux new-session -A -s "$term" -c "$(pwd)"
+        wlr_exec "$WLR_ENV_PATH/bin/tmux/wlr-tmux-attach" -A -s "$term" -c "$(pwd)"
     elif [ -n "$ZELLIJ" ] || [ -n "$TMUX" ]; then
         true
     elif [ "$WLR_TMUX" == 'n' ]; then
@@ -248,7 +248,7 @@ if [ -n "$wlr_interactive" ]; then
         wlr_exec zellij options --disable-mouse-mode
     elif command -v tmux >/dev/null 2>&1; then
         print_status
-        wlr_exec tmux new-session
+        wlr_exec "$WLR_ENV_PATH/bin/tmux/wlr-tmux-attach"
     else
         err_steps+=('tmux/zellij')
     fi
@@ -260,9 +260,11 @@ fi
 shopt -s checkwinsize
 
 
-# on macOS, prefer Secretive's agent socket if present, else fall back to SSH_AUTH_SOCK_LOCAL
+# on macOS, prefer Secretive's agent socket if present, else fall back to SSH_AUTH_SOCK_LOCAL.
+# In tmux and in ssh sessions, keep the agent that tmux or sshd gives
+# (see docs/specs/2026-11-29-agent-selection-design.md).
 
-if [ "$(uname)" == 'Darwin' ]; then
+if [ "$(uname)" == 'Darwin' ] && [ -z "$TMUX" ] && [ -z "$SSH_CONNECTION" ]; then
     if [ -S "$HOME/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh" ]; then
         export SSH_AUTH_SOCK="$HOME/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh"
     elif [ -n "$SSH_AUTH_SOCK_LOCAL" ]; then
@@ -348,13 +350,26 @@ wlr_setup_conda() {
 unset wlr_setup_conda
 
 
-# push env into dbus and systemd
-if [ -n "$wlr_interactive" ]; then
+# push env into dbus and systemd, from a local shell outside tmux only (in practice, the login
+# shell that starts the graphical session). Leave out per-connection variables and reentrancy
+# guards: services and tmux servers that start later would get them
+# (see docs/specs/2026-11-29-agent-selection-design.md).
+if [ -n "$wlr_interactive" ] && [ -z "$TMUX" ] && [ -z "$SSH_CONNECTION" ]; then
+    wlr_env_names=()
+    while IFS= read -r wlr_env_name; do
+        case "$wlr_env_name" in
+            SSH_*|TMUX|TMUX_*|GIT_CONFIG_*|PASSWORD_STORE_GPG_OPTS|WLR_FWD_*) ;;
+            WLR_TMUX|WLR_XONSH|WLR_NAMED_TERM|WLR_FIRST_SHELL|WLR_REATTACHED) ;;
+            _|PWD|OLDPWD|SHLVL) ;;
+            *) wlr_env_names+=("$wlr_env_name") ;;
+        esac
+    done < <(compgen -e)
     if command -v dbus-update-activation-environment >/dev/null 2>&1; then
-        dbus-update-activation-environment --systemd --all
+        dbus-update-activation-environment --systemd "${wlr_env_names[@]}"
     elif command -v systemctl >/dev/null 2>&1; then
-        systemctl --user import-environment
+        systemctl --user import-environment "${wlr_env_names[@]}"
     fi
+    unset wlr_env_name wlr_env_names
 fi
 
 

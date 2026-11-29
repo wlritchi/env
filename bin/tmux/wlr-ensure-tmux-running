@@ -1,7 +1,26 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -euo pipefail
 
-tmux new-session -d
+# Start the tmux server if it does not run, with a clean global environment
+# (see docs/specs/2026-11-29-agent-selection-design.md), and give tmux-continuum time to restore
+# the saved sessions.
+#
+# Dependencies: tmux
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../../lib/wlr-tmux.bash
+source "$script_dir/../../lib/wlr-tmux.bash"
+
+if ! tmux_bin="$(wlr_find_tmux)"; then
+    echo "wlr-ensure-tmux-running: tmux not found" >&2
+    exit 127
+fi
+
+if "$tmux_bin" list-sessions >/dev/null 2>&1; then
+    exit 0
+fi
+
+"${wlr_tmux_clean_env[@]}" "$tmux_bin" new-session -d
 
 echo "Waiting 30 seconds for tmux to finish restoring (there must be a better way)"
 sleep 30

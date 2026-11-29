@@ -23,7 +23,9 @@ def command(args: list[str], cwd: Path, data: bytes | None = None) -> bytes:
 
 
 @pytest.fixture(autouse=True)
-def clean_confirmation_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+def clean_confirmation_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     for name in (
         "WAYLAND_DISPLAY",
         "SSH_CONNECTION",
@@ -31,8 +33,12 @@ def clean_confirmation_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "SSH_TTY",
         "CANCEL",
         "MUTATE",
+        "TMUX",
     ):
         monkeypatch.delenv(name, raising=False)
+    # Keep wlr-fwd and wlr-ssh-add away from the agents and links of this machine.
+    monkeypatch.setenv("WLR_FWD_DIR", str(tmp_path / "wlr-fwd"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
 
 
 @pytest.fixture
@@ -274,10 +280,13 @@ def test_ssh_bypasses_inherited_gui(
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setenv("WAYLAND_DISPLAY", "inherited-wayland")
     monkeypatch.setenv(ssh_variable, "remote-session")
+    kind = wrapper.selection_kind()
+    assert kind == "remote"
     gui = mocker.patch.object(wrapper, "gui_confirmation")
     run = mocker.patch.object(wrapper.subprocess, "run")
+    mocker.patch.object(wrapper, "has_terminal", return_value=True)
     terminal = mocker.patch.object(wrapper, "terminal_confirmation", return_value=True)
-    assert wrapper.confirm("payload") is True
+    assert wrapper.confirm("payload", kind) is True
     terminal.assert_called_once_with("payload")
     gui.assert_not_called()
     run.assert_not_called()
@@ -295,7 +304,7 @@ def test_no_display_uses_terminal(
     terminal = mocker.patch.object(
         wrapper, "terminal_confirmation", return_value=approved
     )
-    assert wrapper.confirm("payload") is approved
+    assert wrapper.confirm("payload", "local") is approved
     terminal.assert_called_once_with("payload")
     gui.assert_not_called()
 
@@ -316,7 +325,7 @@ def test_wayland_result_does_not_fall_back(
         return_value=subprocess.CompletedProcess([], status, b"", b""),
     )
     terminal = mocker.patch.object(wrapper, "terminal_confirmation")
-    assert wrapper.confirm("payload") is approved
+    assert wrapper.confirm("payload", "local") is approved
     assert run.call_count == 1
     assert run.call_args.args[0] == [
         "wayprompt",
@@ -356,7 +365,7 @@ def test_wayland_failure_falls_back(
     terminal = mocker.patch.object(
         wrapper, "terminal_confirmation", return_value=approved
     )
-    assert wrapper.confirm("payload") is approved
+    assert wrapper.confirm("payload", "local") is approved
     terminal.assert_called_once_with("payload")
     assert "wayprompt" in capsys.readouterr().err
 
@@ -380,7 +389,7 @@ def test_macos_confirmation_passes_text_as_data(
         return_value=subprocess.CompletedProcess([], 0, answer, b""),
     )
     terminal = mocker.patch.object(wrapper, "terminal_confirmation")
-    assert wrapper.confirm(text) is approved
+    assert wrapper.confirm(text, "local") is approved
     args = run.call_args.args[0]
     assert args[:2] == ["osascript", "-e"]
     assert len(args) == 4
@@ -416,7 +425,7 @@ def test_macos_failure_falls_back(
             [], failure, b"", b"backend error"
         )
     terminal = mocker.patch.object(wrapper, "terminal_confirmation", return_value=True)
-    assert wrapper.confirm("payload") is True
+    assert wrapper.confirm("payload", "local") is True
     terminal.assert_called_once_with("payload")
     assert "osascript" in capsys.readouterr().err
 
@@ -437,7 +446,7 @@ def test_macos_after_wayland_failure(
         ],
     )
     terminal = mocker.patch.object(wrapper, "terminal_confirmation")
-    assert wrapper.confirm("payload") is True
+    assert wrapper.confirm("payload", "local") is True
     assert [call.args[0][0] for call in run.call_args_list] == [
         "wayprompt",
         "osascript",
@@ -513,6 +522,7 @@ def test_terminal_main_preserves_stdin_payload(
     stdin = io.TextIOWrapper(io.BytesIO(payload))
     monkeypatch.setattr(sys, "stdin", stdin)
     mocker.patch.object(wrapper, "description", return_value="payload description")
+    mocker.patch.object(wrapper, "selection_kind", return_value="local")
     tty = mocker.MagicMock(spec=io.TextIOWrapper)
     tty.__enter__.return_value = tty
     tty.isatty.return_value = True
@@ -530,3 +540,80 @@ def test_terminal_main_preserves_stdin_payload(
         )
     else:
         run.assert_not_called()
+
+
+def test_remote_without_terminal_relies_on_agent(
+    wrapper: ModuleType,
+    mocker: MockerFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mocker.patch.object(wrapper, "has_terminal", return_value=False)
+    gui = mocker.patch.object(wrapper, "gui_confirmation")
+    terminal = mocker.patch.object(wrapper, "terminal_confirmation")
+    assert wrapper.confirm("payload", "remote") is True
+    gui.assert_not_called()
+    terminal.assert_not_called()
+    assert "agent of that machine asks" in capsys.readouterr().err
+
+
+def test_none_without_terminal_refuses(
+    wrapper: ModuleType, mocker: MockerFixture
+) -> None:
+    mocker.patch.object(wrapper, "has_terminal", return_value=False)
+    gui = mocker.patch.object(wrapper, "gui_confirmation")
+    terminal = mocker.patch.object(wrapper, "terminal_confirmation", return_value=False)
+    assert wrapper.confirm("payload", "none") is False
+    gui.assert_not_called()
+    terminal.assert_called_once_with("payload")
+
+
+def test_selection_kind_reads_wlr_fwd(
+    wrapper: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert wrapper.selection_kind() == "local"
+    (tmp_path / "wlr-fwd").mkdir()
+    (tmp_path / "wlr-fwd" / "kind").write_text("remote\n")
+    monkeypatch.setenv("TMUX", "tmux-test,1,0")
+    assert wrapper.selection_kind() == "remote"
+
+
+def test_remote_hardware_key_missing_from_agent_refuses(
+    wrapper: ModuleType,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    public = tmp_path / "id_ed25519_sk.pub"
+    public.write_text("sk-ssh-ed25519@openssh.com AAAA test\n")
+    listing = b"256 SHA256:test test (ED25519-SK)\n"
+    mocker.patch.object(
+        wrapper,
+        "capture",
+        side_effect=[
+            subprocess.CompletedProcess([], 0, listing),
+            subprocess.CompletedProcess([], 1, b""),
+        ],
+    )
+    run = mocker.patch.object(wrapper.subprocess, "run")
+    assert wrapper.load_key(str(public), "remote") is False
+    run.assert_not_called()
+    assert "run wlr-ssh-add" in capsys.readouterr().err
+
+
+def test_remote_disk_key_missing_from_agent_signs_here(
+    wrapper: ModuleType, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    public = tmp_path / "id_ed25519.pub"
+    public.write_text("ssh-ed25519 AAAA test\n")
+    listing = b"256 SHA256:test test (ED25519)\n"
+    mocker.patch.object(
+        wrapper,
+        "capture",
+        side_effect=[
+            subprocess.CompletedProcess([], 0, listing),
+            subprocess.CompletedProcess([], 1, b""),
+        ],
+    )
+    run = mocker.patch.object(wrapper.subprocess, "run")
+    assert wrapper.load_key(str(public), "remote") is True
+    run.assert_not_called()

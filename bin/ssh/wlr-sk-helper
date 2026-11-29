@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# SSH_SK_HELPER for tmux panes (see docs/specs/2026-11-29-agent-selection-design.md). Run the
+# ssh-sk-helper of the calling ssh only if the selected client is local. Otherwise the user is at
+# another machine, and a touch request on the YubiKey of this machine would wait for nobody.
+#
+# Dependencies: ssh-sk-helper from the same OpenSSH as the caller
+
+kind="$("${BASH_SOURCE[0]%/*}/wlr-fwd" kind 2>/dev/null || echo local)"
+if [ "$kind" != local ]; then
+    echo "wlr-sk-helper: you are connected from another machine ($kind), so the YubiKey of this machine is not used; use a key in the forwarded agent" >&2
+    exit 1
+fi
+
+# The helper must have the protocol version of the ssh or ssh-keygen that runs it.
+if [ -r "/proc/$PPID/exe" ]; then
+    caller="$(readlink "/proc/$PPID/exe")"
+else
+    caller="$(ps -o comm= -p "$PPID")"
+fi
+prefix="${caller%/bin/*}"
+for helper in \
+    "$prefix/libexec/ssh-sk-helper" \
+    "$prefix/lib/ssh/ssh-sk-helper" \
+    "$prefix/libexec/openssh/ssh-sk-helper" \
+    "$prefix/lib/openssh/ssh-sk-helper"; do
+    if [ -x "$helper" ]; then
+        exec "$helper" "$@"
+    fi
+done
+echo "wlr-sk-helper: no ssh-sk-helper found for $caller" >&2
+exit 1

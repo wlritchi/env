@@ -23,7 +23,10 @@ if command -v sponge >/dev/null; then
         echo "$session_line"
     ) | sort -u | sponge "$sessions_file"
 fi
-mosh "$host" -- sh -c 'command -v tmux >/dev/null 2>&1 || exec bash; command -v wlr-fix-tmux-resurrect >/dev/null 2>&1 && wlr-fix-tmux-resurrect; tmux new -As '"${session_name@Q}"
+# mosh forwards no agent, so tell wlr-fwd on the remote that this client has none (see
+# docs/specs/2026-11-29-agent-selection-design.md). The remote command runs with the PATH of
+# sshd, so call the wlrenv scripts by path.
+mosh "$host" -- sh -c 'export WLR_FWD_KIND=none; attach="$HOME/.wlrenv/bin/tmux/wlr-tmux-attach"; if [ -x "$attach" ]; then exec "$attach" -A -s '"${session_name@Q}"'; elif command -v tmux >/dev/null 2>&1; then exec tmux new -As '"${session_name@Q}"'; else exec bash; fi'
 if command -v sponge >/dev/null; then
     grep -v "^$session_line$" "$sessions_file" | sponge "$sessions_file"
 fi

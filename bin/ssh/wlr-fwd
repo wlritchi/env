@@ -1,0 +1,458 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Point fixed agent paths at the agents of the client that the user is at
+# (see docs/specs/2026-11-29-agent-selection-design.md).
+#
+# Usage:
+#   wlr-fwd dir                      print the state directory
+#   wlr-fwd ensure                   make the state directory and links if they are missing
+#   wlr-fwd select [--socket PATH] [--pid PID] [--gone PID]
+#                                    select a client (PID, or else the most recently active
+#                                    one that is not GONE) and point the links at its agents
+#   wlr-fwd register PID             record the environment of the caller for tmux client PID
+#   wlr-fwd session-start PID        register a plain sshx session and select it
+#   wlr-fwd session-end PID          remove a plain sshx session and select again
+#   wlr-fwd kind                     print local, remote, or none for the caller
+#   wlr-fwd local-socket ssh|ssh-fwd|gpg
+#                                    print the socket of a local agent
+#   wlr-fwd forward-socket           print the agent socket that sshx forwards
+#   wlr-fwd gpg-forward-socket HOST  print the pass-fwd socket that sshx forwards to HOST
+#   wlr-fwd tmux-setup [--socket PATH]
+#                                    set the tmux global environment and select
+#
+# WLR_FWD_DIR overrides the state directory. WLR_FWD_LOCAL_SSH, WLR_FWD_LOCAL_SSH_FWD, and
+# WLR_FWD_LOCAL_GPG override the local agent sockets.
+#
+# Dependencies: tmux (for tmux clients); gpgconf and wlr-pass-fwd (optional)
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../../lib/wlr-tmux.bash
+source "$script_dir/../../lib/wlr-tmux.bash"
+
+# The remote command of sshx runs with the PATH of sshd.
+PATH="$PATH:$HOME/.nix-profile/bin"
+
+state_dir() {
+    if [ -n "${WLR_FWD_DIR:-}" ]; then
+        printf '%s\n' "$WLR_FWD_DIR"
+    elif [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+        printf '%s\n' "$XDG_RUNTIME_DIR/wlr-fwd"
+    elif [ "$(uname)" = Darwin ]; then
+        # TMPDIR is private to the user on macOS.
+        printf '%s\n' "${TMPDIR:-/tmp}/wlr-fwd"
+    else
+        printf '%s\n' "/tmp/wlr-fwd-$(id -u)"
+    fi
+}
+
+dir="$(state_dir)"
+dir="${dir%/}"
+none="$dir/no-agent"
+
+ensure_dir() {
+    mkdir -p "$dir"
+    chmod 700 "$dir"
+    mkdir -p "$dir/clients" "$dir/sessions" "$dir/gpg-fwd"
+    if [ -L "$dir" ] || [ ! -O "$dir" ]; then
+        echo "wlr-fwd: $dir is not a directory that this user owns" >&2
+        exit 1
+    fi
+}
+
+mtime() {
+    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"
+}
+
+# Replace LINK with a symlink to TARGET in one rename, so that a reader never finds it missing.
+point() {
+    local link="$1" target="$2"
+    if [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ]; then
+        return 0
+    fi
+    ln -sfn "$target" "$link.tmp.$$"
+    mv -f "$link.tmp.$$" "$link"
+}
+
+local_socket() {
+    case "$1" in
+        ssh)
+            if [ -n "${WLR_FWD_LOCAL_SSH:-}" ]; then
+                printf '%s\n' "$WLR_FWD_LOCAL_SSH"
+            elif [ "$(uname)" = Darwin ]; then
+                local secretive="$HOME/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh"
+                if [ -S "$secretive" ]; then
+                    printf '%s\n' "$secretive"
+                elif [ -n "${SSH_AUTH_SOCK_LOCAL:-}" ]; then
+                    printf '%s\n' "$SSH_AUTH_SOCK_LOCAL"
+                else
+                    printf '%s\n' "$(getconf DARWIN_USER_TEMP_DIR)/ssh-agent"
+                fi
+            else
+                printf '%s\n' "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ssh-agent"
+            fi
+            ;;
+        ssh-fwd)
+            if [ -n "${WLR_FWD_LOCAL_SSH_FWD:-}" ]; then
+                printf '%s\n' "$WLR_FWD_LOCAL_SSH_FWD"
+            elif [ "$(uname)" = Darwin ]; then
+                # Secretive asks for each use of a key, so it can be forwarded as it is.
+                local secretive="$HOME/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh"
+                if [ -S "$secretive" ]; then
+                    printf '%s\n' "$secretive"
+                else
+                    printf '%s\n' "$none"
+                fi
+            else
+                printf '%s\n' "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ssh-agent-fwd"
+            fi
+            ;;
+        gpg)
+            if [ -n "${WLR_FWD_LOCAL_GPG:-}" ]; then
+                printf '%s\n' "$WLR_FWD_LOCAL_GPG"
+            elif command -v gpgconf >/dev/null 2>&1; then
+                gpgconf --list-dirs agent-socket
+            else
+                printf '%s\n' "$none"
+            fi
+            ;;
+        *)
+            echo "wlr-fwd: unknown agent: $1" >&2
+            return 2
+            ;;
+    esac
+}
+
+# Set kind, ssh_target, ssh_fwd_target, and gpg_target from the values of SSH_CONNECTION,
+# SSH_AUTH_SOCK, WLR_FWD_GPG_SOCK, and WLR_FWD_KIND of a client.
+describe_values() {
+    local connection="$1" agent="$2" gpg="$3" forced="$4"
+    if [ "$forced" = none ]; then
+        kind=none
+    elif [ -z "$connection" ]; then
+        kind=local
+    else
+        kind=remote
+    fi
+    case "$kind" in
+        local)
+            ssh_target="$(local_socket ssh)"
+            ssh_fwd_target="$(local_socket ssh-fwd)"
+            gpg_target="$(local_socket gpg)"
+            ;;
+        remote)
+            ssh_target="$none"
+            gpg_target="$none"
+            if [ -n "$agent" ] && [ -S "$agent" ]; then
+                ssh_target="$agent"
+            fi
+            if [ -n "$gpg" ] && [ -S "$gpg" ]; then
+                gpg_target="$gpg"
+            fi
+            # A forwarded agent is a forwarding agent of the user's machine, so it can be
+            # forwarded again.
+            ssh_fwd_target="$ssh_target"
+            ;;
+        none)
+            ssh_target="$none"
+            ssh_fwd_target="$none"
+            gpg_target="$none"
+            ;;
+    esac
+}
+
+# Read NUL-separated NAME=VALUE entries (a registration file or /proc/PID/environ) and describe
+# that client. A client with no readable environment counts as local.
+describe_client() {
+    local pid="$1" source='' entry connection='' agent='' gpg='' forced=''
+    if [ -f "$dir/clients/$pid.env" ]; then
+        source="$dir/clients/$pid.env"
+    elif [ -f "$dir/sessions/$pid.env" ]; then
+        source="$dir/sessions/$pid.env"
+    elif [ -r "/proc/$pid/environ" ]; then
+        source="/proc/$pid/environ"
+    fi
+    if [ -n "$source" ]; then
+        while IFS= read -r -d '' entry; do
+            case "$entry" in
+                SSH_CONNECTION=* | SSH_CLIENT=* | SSH_TTY=*) connection="${connection:-${entry#*=}}" ;;
+                SSH_AUTH_SOCK=*) agent="${entry#*=}" ;;
+                WLR_FWD_GPG_SOCK=*) gpg="${entry#*=}" ;;
+                WLR_FWD_KIND=*) forced="${entry#*=}" ;;
+            esac
+        done <"$source" 2>/dev/null || true
+    fi
+    describe_values "$connection" "$agent" "$gpg" "$forced"
+}
+
+write_registration() {
+    local file="$1" name
+    {
+        for name in SSH_CONNECTION SSH_CLIENT SSH_TTY SSH_AUTH_SOCK WLR_FWD_GPG_SOCK WLR_FWD_KIND; do
+            if [ -n "${!name:-}" ]; then
+                printf '%s=%s\0' "$name" "${!name}"
+            fi
+        done
+    } >"$file.tmp.$$"
+    mv -f "$file.tmp.$$" "$file"
+}
+
+tmux_cmd=()
+set_tmux() {
+    local socket="${1:-}" tmux_bin
+    tmux_cmd=()
+    if ! tmux_bin="$(wlr_find_tmux)"; then
+        return 0
+    fi
+    if [ -n "$socket" ]; then
+        tmux_cmd=("$tmux_bin" -S "$socket")
+    else
+        tmux_cmd=("$tmux_bin")
+    fi
+}
+
+apply() {
+    local gpg_host local_target
+    point "$dir/ssh-agent.sock" "$ssh_target"
+    point "$dir/ssh-agent-fwd.sock" "$ssh_fwd_target"
+    point "$dir/gpg-agent.sock" "$gpg_target"
+    for local_target in "$dir"/gpg-fwd/*.local; do
+        [ -f "$local_target" ] || continue
+        gpg_host="${local_target%.local}"
+        if [ "$kind" = local ]; then
+            point "$gpg_host.sock" "$(cat "$local_target")"
+        else
+            point "$gpg_host.sock" "$gpg_target"
+        fi
+    done
+    printf '%s\n' "$kind" >"$dir/kind.tmp.$$"
+    mv -f "$dir/kind.tmp.$$" "$dir/kind"
+}
+
+link_gnupg_fwd() {
+    local socket
+    if [ ! -d "$HOME/.gnupg-fwd" ] || ! command -v gpgconf >/dev/null 2>&1; then
+        return 0
+    fi
+    gpgconf --homedir "$HOME/.gnupg-fwd" --create-socketdir 2>/dev/null || true
+    socket="$(gpgconf --homedir "$HOME/.gnupg-fwd" --list-dirs agent-socket 2>/dev/null)" || return 0
+    # Leave a real socket alone: then an agent runs for this home directory.
+    if [ -e "$socket" ] && [ ! -L "$socket" ]; then
+        return 0
+    fi
+    point "$socket" "$dir/gpg-agent.sock"
+}
+
+cmd_select() {
+    local socket='' want='' gone='' best='' best_activity=-1 activity pid file
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --socket) socket="$2"; shift 2 ;;
+            --pid) want="$2"; shift 2 ;;
+            --gone) gone="$2"; shift 2 ;;
+            *) echo "wlr-fwd: unknown option: $1" >&2; exit 2 ;;
+        esac
+    done
+    ensure_dir
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$dir/lock"
+        flock 9
+    fi
+    if [ -n "$gone" ]; then
+        rm -f "$dir/clients/$gone.env" "$dir/sessions/$gone.env"
+    fi
+
+    set_tmux "$socket"
+    if [ ${#tmux_cmd[@]} -gt 0 ]; then
+        while read -r activity pid; do
+            [ -n "$pid" ] && [ "$pid" != "$gone" ] || continue
+            if [ "$pid" = "$want" ]; then
+                best="$pid"
+                break
+            fi
+            if [ "$activity" -gt "$best_activity" ]; then
+                best="$pid"
+                best_activity="$activity"
+            fi
+        done < <("${tmux_cmd[@]}" list-clients -F '#{client_activity} #{client_pid}' 2>/dev/null || true)
+    fi
+    if [ -z "$want" ] || [ "$best" != "$want" ]; then
+        for file in "$dir"/sessions/*.env; do
+            [ -f "$file" ] || continue
+            pid="${file##*/}"
+            pid="${pid%.env}"
+            if ! kill -0 "$pid" 2>/dev/null; then
+                rm -f "$file"
+                continue
+            fi
+            if [ "$pid" = "$want" ]; then
+                best="$pid"
+                break
+            fi
+            activity="$(mtime "$file")"
+            if [ "$activity" -gt "$best_activity" ]; then
+                best="$pid"
+                best_activity="$activity"
+            fi
+        done
+    fi
+    for file in "$dir"/clients/*.env; do
+        [ -f "$file" ] || continue
+        pid="${file##*/}"
+        pid="${pid%.env}"
+        kill -0 "$pid" 2>/dev/null || rm -f "$file"
+    done
+
+    if [ -n "$best" ]; then
+        describe_client "$best"
+    else
+        describe_values "" "" "" ""
+    fi
+    apply
+    printf '%s %s\n' "${best:-none}" "$kind" >"$dir/selected"
+}
+
+# The caller is a plain ssh shell (not in tmux) if it has SSH_CONNECTION (or SSH_CLIENT or
+# SSH_TTY) and no TMUX. Such a shell uses its own connection. Everything else uses the selection.
+caller_connection="${SSH_CONNECTION:-${SSH_CLIENT:-${SSH_TTY:-}}}"
+caller_is_plain_ssh() {
+    [ -n "$caller_connection" ] && [ -z "${TMUX:-}" ]
+}
+
+cmd_kind() {
+    if caller_is_plain_ssh; then
+        describe_values "$caller_connection" "${SSH_AUTH_SOCK:-}" "${WLR_FWD_GPG_SOCK:-}" "${WLR_FWD_KIND:-}"
+        printf '%s\n' "$kind"
+    elif [ -f "$dir/kind" ]; then
+        cat "$dir/kind"
+    else
+        echo local
+    fi
+}
+
+cmd_forward_socket() {
+    local socket
+    if caller_is_plain_ssh; then
+        socket="${SSH_AUTH_SOCK:-}"
+    else
+        [ -L "$dir/ssh-agent-fwd.sock" ] || cmd_select
+        socket="$dir/ssh-agent-fwd.sock"
+    fi
+    if [ -n "$socket" ] && [ -S "$socket" ]; then
+        printf '%s\n' "$socket"
+    else
+        return 1
+    fi
+}
+
+cmd_gpg_forward_socket() {
+    local host="$1" local_target current_kind
+    if [[ ! $host =~ ^[A-Za-z0-9._-]+$ ]]; then
+        echo "wlr-fwd: unsupported host name: $host" >&2
+        return 2
+    fi
+    if caller_is_plain_ssh; then
+        if [ -n "${WLR_FWD_GPG_SOCK:-}" ] && [ -S "$WLR_FWD_GPG_SOCK" ]; then
+            printf '%s\n' "$WLR_FWD_GPG_SOCK"
+            return 0
+        fi
+        return 1
+    fi
+    ensure_dir
+    if command -v wlr-pass-fwd >/dev/null 2>&1 && local_target="$(wlr-pass-fwd socket "$host" 2>/dev/null)"; then
+        printf '%s\n' "$local_target" >"$dir/gpg-fwd/$host.local"
+    elif [ ! -f "$dir/gpg-fwd/$host.local" ]; then
+        printf '%s\n' "$none" >"$dir/gpg-fwd/$host.local"
+    fi
+    current_kind="$(cat "$dir/kind" 2>/dev/null || echo local)"
+    if [ "$current_kind" = local ]; then
+        point "$dir/gpg-fwd/$host.sock" "$(cat "$dir/gpg-fwd/$host.local")"
+    else
+        point "$dir/gpg-fwd/$host.sock" "$(readlink "$dir/gpg-agent.sock" 2>/dev/null || echo "$none")"
+    fi
+    if [ -S "$dir/gpg-fwd/$host.sock" ]; then
+        printf '%s\n' "$dir/gpg-fwd/$host.sock"
+    else
+        return 1
+    fi
+}
+
+cmd_tmux_setup() {
+    local socket='' name session
+    if [ "${1:-}" = --socket ]; then
+        socket="$2"
+    fi
+    set_tmux "$socket"
+    [ ${#tmux_cmd[@]} -gt 0 ] || return 0
+    "${tmux_cmd[@]}" set-environment -g SSH_AUTH_SOCK "$dir/ssh-agent.sock"
+    "${tmux_cmd[@]}" set-environment -g SSH_SK_HELPER "$script_dir/wlr-sk-helper"
+    if [ -d "$HOME/.gnupg-fwd" ]; then
+        "${tmux_cmd[@]}" set-environment -g PASSWORD_STORE_GPG_OPTS "--homedir $HOME/.gnupg-fwd"
+    fi
+    for name in SSH_CONNECTION SSH_CLIENT SSH_TTY SSH_AGENT_PID WLR_FWD_GPG_SOCK WLR_FWD_KIND GIT_CONFIG_COUNT; do
+        "${tmux_cmd[@]}" set-environment -g -u "$name" 2>/dev/null || true
+    done
+    # A tmux session that has its own copy of a variable hides the global value, so remove the
+    # per-session copies.
+    while read -r session; do
+        for name in SSH_AUTH_SOCK SSH_AGENT_PID SSH_CONNECTION SSH_SK_HELPER PASSWORD_STORE_GPG_OPTS; do
+            "${tmux_cmd[@]}" set-environment -t "$session" -u "$name" 2>/dev/null || true
+        done
+    done < <("${tmux_cmd[@]}" list-sessions -F '#{session_id}' 2>/dev/null || true)
+    if [ -n "$socket" ]; then
+        cmd_select --socket "$socket"
+    else
+        cmd_select
+    fi
+    link_gnupg_fwd
+}
+
+command="${1:-}"
+[ $# -gt 0 ] && shift
+case "$command" in
+    dir)
+        printf '%s\n' "$dir"
+        ;;
+    ensure)
+        ensure_dir
+        if [ ! -L "$dir/ssh-agent.sock" ] || [ ! -L "$dir/ssh-agent-fwd.sock" ] || [ ! -L "$dir/gpg-agent.sock" ]; then
+            cmd_select
+        fi
+        link_gnupg_fwd
+        ;;
+    select)
+        cmd_select "$@"
+        ;;
+    register)
+        ensure_dir
+        write_registration "$dir/clients/$1.env"
+        ;;
+    session-start)
+        ensure_dir
+        write_registration "$dir/sessions/$1.env"
+        cmd_select --pid "$1"
+        link_gnupg_fwd
+        ;;
+    session-end)
+        cmd_select --gone "$1"
+        ;;
+    kind)
+        cmd_kind
+        ;;
+    local-socket)
+        local_socket "$1"
+        ;;
+    forward-socket)
+        cmd_forward_socket
+        ;;
+    gpg-forward-socket)
+        cmd_gpg_forward_socket "$1"
+        ;;
+    tmux-setup)
+        cmd_tmux_setup "$@"
+        ;;
+    *)
+        sed -n '/^# Usage:/,/^# Dependencies:/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+        exit 2
+        ;;
+esac

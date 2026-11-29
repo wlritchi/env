@@ -6,7 +6,8 @@
 # dependencies = []
 # ///
 
-# Dependencies: git, ssh-keygen, ssh-add; wayprompt or osascript for GUI confirmation.
+# Dependencies: git, ssh-keygen, ssh-add; wayprompt or osascript for GUI confirmation;
+# bin/ssh/wlr-fwd and bin/ssh/wlr-ssh-add (see docs/specs/2026-11-29-agent-selection-design.md).
 
 import getopt
 import os
@@ -15,6 +16,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+SSH_BIN = Path(__file__).resolve().parents[1] / "bin/ssh"
 
 
 def capture(args: list[str]) -> subprocess.CompletedProcess[bytes]:
@@ -144,11 +147,40 @@ def terminal_confirmation(text: str) -> bool:
         return False
 
 
-def confirm(text: str) -> bool:
+def selection_kind() -> str:
+    """Return local, remote, or none for the machine that the user is at.
+
+    In a tmux pane, SSH_CONNECTION shows how the pane started, not where the user is now, so
+    ask wlr-fwd.
+    """
+    result = capture([str(SSH_BIN / "wlr-fwd"), "kind"])
+    kind = result.stdout.decode("utf-8", errors="replace").strip()
+    if result.returncode == 0 and kind in {"local", "remote", "none"}:
+        return kind
     remote = any(
         os.environ.get(name) for name in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
     )
-    if not remote:
+    return "remote" if remote else "local"
+
+
+def has_terminal() -> bool:
+    try:
+        with open("/dev/tty", encoding="utf-8") as tty:
+            return tty.isatty()
+    except OSError:
+        return False
+
+
+def confirm(text: str, kind: str) -> bool:
+    if kind == "remote" and not has_terminal():
+        # The forwarding agent on the user's machine asks before each use of the key.
+        print(
+            "wlr-git-ssh-sign: no terminal and the user is at another machine; "
+            "signing without this dialog, the agent of that machine asks instead",
+            file=sys.stderr,
+        )
+        return True
+    if kind == "local":
         if os.environ.get("WAYLAND_DISPLAY"):
             result = gui_confirmation(
                 [
@@ -198,21 +230,44 @@ end run'''
     return terminal_confirmation(text)
 
 
-def load_key(keyfile: str) -> None:
+def load_key(keyfile: str, kind: str) -> bool:
+    """Make sure that the agent has the key. Return False if signing cannot work."""
     public = Path(keyfile)
     if public.suffix != ".pub" and Path(f"{public}.pub").is_file():
         public = Path(f"{public}.pub")
     private = public.with_suffix("") if public.suffix == ".pub" else public
-    if not public.is_file() or not private.is_file():
-        return
+    if not public.is_file():
+        return True
     fingerprint = capture(["ssh-keygen", "-lf", str(public)])
     parts = fingerprint.stdout.split()
     if fingerprint.returncode or len(parts) < 2:
-        return
+        return True
     keys = capture(["ssh-add", "-l"])
-    if keys.returncode or parts[1] not in keys.stdout.split():
+    if keys.returncode == 0 and parts[1] in keys.stdout.split():
+        return True
+    if kind != "local":
+        # Without the agent, ssh-keygen would use the hardware key of this machine, which the
+        # user is not at. A key file on disk can still sign here.
+        if parts[-1].startswith(b"(") and b"-SK" in parts[-1]:
+            where = (
+                "no agent is forwarded (for example over mosh)"
+                if kind == "none"
+                else "the forwarded agent does not have this key; on your machine, run wlr-ssh-add"
+            )
+            print(
+                f"wlr-git-ssh-sign: cannot sign with {public}: {where}", file=sys.stderr
+            )
+            return False
+        return True
+    if not private.is_file():
+        return True
+    loader = SSH_BIN / "wlr-ssh-add"
+    if loader.is_file():
+        subprocess.run([str(loader), str(private)], check=False)  # noqa: S603
+    else:
         # ssh-add permits passphrase retries. Keep ssh-keygen as the fallback.
         subprocess.run(["ssh-add", str(private)], check=False)  # noqa: S603, S607
+    return True
 
 
 def main() -> int:
@@ -231,6 +286,7 @@ def main() -> int:
         for item in ([option, value] if value else [option])
     ]
     stdin_payload: bytes | None = None
+    kind = selection_kind()
     with tempfile.TemporaryDirectory(prefix="git-sign-") as directory:
         snapshots: list[str] = []
         for index, filename in enumerate(files or ["-"]):
@@ -248,10 +304,10 @@ def main() -> int:
                 # Keep ssh-keygen's output path and overwrite confirmation behavior.
                 Path(f"{snapshot}.sig").symlink_to(f"{original}.sig")
                 snapshots.append(str(snapshot))
-            if not confirm(description(payload)):
+            if not confirm(description(payload), kind):
                 return 1
-        if keyfile := values.get("-f"):
-            load_key(keyfile)
+        if (keyfile := values.get("-f")) and not load_key(keyfile, kind):
+            return 1
         return subprocess.run(  # noqa: S603
             ["ssh-keygen", *forwarded, *snapshots],  # noqa: S607
             input=stdin_payload,
