@@ -10,7 +10,8 @@ if [ -O "${__wlr_tmux_env_cache%/*}" ] && [ -O "$__wlr_tmux_env_cache" ]; then
     # shellcheck source=/dev/null
     . "$__wlr_tmux_env_cache"
 fi
-printf -v __wlr_tmux_env_now '%(%s)T' -1
+# EPOCHSECONDS needs bash 5. The date fallback is for bash 3.2 (the /bin/bash of macOS).
+__wlr_tmux_env_now=${EPOCHSECONDS:-$(date +%s)}
 if [ $((__wlr_tmux_env_now - ${WLR_TMUX_ENV_STAMP:-0})) -ge 60 ]; then
     "${WLR_ENV_PATH:-$HOME/.wlrenv}/bin/tmux/wlr-tmux-env" refresh-cache >/dev/null 2>&1 &&
         # shellcheck source=/dev/null

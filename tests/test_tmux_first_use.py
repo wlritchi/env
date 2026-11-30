@@ -200,6 +200,9 @@ def test_host_variables_reach_shells(env: dict[str, str]) -> None:
     # The cache is new, so a change shows only after a minute.
     tmux("set-environment", "-g", "WAYLAND_DISPLAY", "wayland-other")
     assert run("bash", "--noprofile", "--norc", "-c", script) == "wayland-test"
+    # Bash 3.2 (macOS) has no EPOCHSECONDS.
+    script_32 = f"unset EPOCHSECONDS; {script}"
+    assert run("bash", "--noprofile", "--norc", "-c", script_32) == "wayland-test"
 
 
 def test_claude_session_start_adds_the_line_once(
