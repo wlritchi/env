@@ -40,13 +40,11 @@ from typing import (
 from urllib.parse import quote, unquote
 
 import numpy as np
-import tiktoken
 import xonsh
 import xonsh.dirstack
 from catppuccin import PALETTE
 from catppuccin.extras.pygments import MacchiatoStyle
 from numpy.typing import NDArray
-from openai import OpenAI
 from pygments.token import Token
 from pytimeparse.timeparse import timeparse
 from xonsh.built_ins import XSH
@@ -130,102 +128,9 @@ def _setup() -> None:
 
     setup_colors()
 
-    gpt_model_pricing = {  # prompt, completion, per million tokens
-        'gpt-4o': (2.5, 10),
-        'gpt-4o-mini': (0.15, 0.6),
-        'gpt-4.1': (2, 8),
-        'gpt-4.1-mini': (0.4, 1.6),
-        'gpt-4.1-nano': (0.1, 0.4),
-        'gpt-4.5-preview': (75, 150),
-        'o1': (15, 60),
-        'o1-mini': (1.1, 4.4),
-        'o1-pro': (150, 600),
-        'o3': (2, 8),
-        'o3-mini': (1.1, 4.4),
-        'o3-deep-research': (10, 40),
-        'o4-mini': (1.1, 4.4),
-        'o4-mini-deep-research': (2, 8),
-    }
-
-    gpt_cost_acc = 0
-    gpt_messages = []
-    gpt_tokens = 0
-
-    def _query_gpt(query: list[str], model: str) -> None:
-        nonlocal gpt_cost_acc, gpt_messages, gpt_tokens
-
-        encoder = None
-        try:
-            encoder = tiktoken.encoding_for_model(model.replace('o4', 'o3'))
-        except KeyError:
-            pass
-
-        # cheapo bare words approximation
-        if len(query) > 1:
-            query_str = ' '.join(f'"{q}"' if ' ' in q else q for q in query)
-        else:
-            query_str = query[0]
-
-        prompt_tokens = 0
-        if encoder is not None:
-            tokens_per_message = 3
-            tokens_per_role_switch = 1
-            extra_tokens = tokens_per_message * 2 + tokens_per_role_switch
-            if gpt_messages:
-                extra_tokens += tokens_per_role_switch
-            prompt_tokens = len(encoder.encode(query_str)) + extra_tokens
-
-        print(f'[{model}]')
-
-        gpt_messages.append(
-            {
-                'role': 'user',
-                'content': query_str,
-            }
-        )
-
-        client = OpenAI()
-        response = client.chat.completions.create(
-            model=model,
-            messages=gpt_messages,
-            stream=True,
-        )
-
-        response_message = {}
-        for chunk in response:
-            chunk_delta = chunk.choices[0].delta
-            if chunk_delta.role:
-                response_message['role'] = chunk_delta.role
-            if chunk_delta.content:
-                print(chunk_delta.content, end='')
-                response_message['content'] = (
-                    response_message.get('content', '') + chunk_delta.content
-                )
-        # print(chunk)
-        print()
-        gpt_messages.append(response_message)
-
-        completion_tokens = (
-            len(encoder.encode(response_message['content']))
-            if encoder is not None
-            else 0
-        )
-        gpt_tokens += prompt_tokens + completion_tokens
-
-        prompt_price, completion_price = gpt_model_pricing[model]
-        gpt_cost_acc += (
-            prompt_price * prompt_tokens + completion_price * completion_tokens
-        ) / 1000000
-
-    def _gpt(query: list[str]) -> None:
-        _query_gpt(query, 'o4-mini')
-
-    XSH.aliases['gpt'] = _gpt
-
     # set up prompt
     def _prompt() -> str:
         global _  # ty: ignore[unresolved-global]  # xonsh magic variable
-        nonlocal gpt_cost_acc, gpt_tokens
 
         rtn_str = ''
         try:
@@ -241,10 +146,7 @@ def _setup() -> None:
         if rtn_str:
             rtn_str = f'{{RED}}[{rtn_str}]'
 
-        gpt_cost_str = (
-            f'{{BLUE}}{gpt_cost_acc:.2f}|{gpt_tokens})' if gpt_cost_acc else ''
-        )
-        rtn_formatted = '\n' + gpt_cost_str + rtn_str
+        rtn_formatted = '\n' + rtn_str
         return (
             rtn_formatted
             + '{YELLOW}{localtime}{GREEN}{user}@{hostname}{BLUE}{cwd}{YELLOW}{curr_branch:({})}{RESET}$ '
