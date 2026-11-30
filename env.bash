@@ -229,6 +229,19 @@ wlr_exec() {
     exec "$@"
 }
 
+# Hand the terminal to a multiplexer. Unlike a plain wlr_exec, a multiplexer that fails (for
+# example, tmux that rejects the terminal type) does not close the terminal: this shell stays,
+# with a warning. When the multiplexer exits normally (detach, or the last pane closes), this
+# shell exits too, as if exec had replaced it.
+wlr_handoff() {
+    local rc=0
+    (wlr_exec "$@") || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        exit 0
+    fi
+    warnings+=("${1##*/} exited with status $rc, continuing without it")
+}
+
 
 # invoke zellij/tmux, if applicable
 
@@ -236,7 +249,7 @@ if [ -n "$wlr_interactive" ]; then
     if [ -z "$WLR_NAMED_TERM" ] && term="$(wlr_detect_named_term)"; then
         print_status
         export WLR_NAMED_TERM="$term"
-        wlr_exec "$WLR_ENV_PATH/bin/tmux/wlr-tmux-attach" -A -s "$term" -c "$(pwd)"
+        wlr_handoff "$WLR_ENV_PATH/bin/tmux/wlr-tmux-attach" -A -s "$term" -c "$(pwd)"
     elif [ -n "$ZELLIJ" ] || [ -n "$TMUX" ]; then
         true
     elif [ "$WLR_TMUX" == 'n' ]; then
@@ -245,10 +258,10 @@ if [ -n "$wlr_interactive" ]; then
         warnings+=('tmux - skipping (suspect tty)')
     elif command -v zellij >/dev/null 2>&1 && false; then # TODO re-enable
         print_status
-        wlr_exec zellij options --disable-mouse-mode
+        wlr_handoff zellij options --disable-mouse-mode
     elif command -v tmux >/dev/null 2>&1; then
         print_status
-        wlr_exec "$WLR_ENV_PATH/bin/tmux/wlr-tmux-attach"
+        wlr_handoff "$WLR_ENV_PATH/bin/tmux/wlr-tmux-attach"
     else
         err_steps+=('tmux/zellij')
     fi
@@ -542,6 +555,7 @@ unset print_status
 unset try_source
 unset ensurepath
 unset wlr_exec
+unset wlr_handoff
 unset wlr_detect_ssh
 unset wlr_detect_named_term
 unset wlr_suspect_tty
