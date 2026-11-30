@@ -272,6 +272,20 @@ def test_local_client_gets_local_order(env: dict[str, str], tmp_path: Path) -> N
     assert not slot(env, "identity-2.pub").is_symlink()
 
 
+def test_order_uses_four_slots(env: dict[str, str], tmp_path: Path) -> None:
+    keys = [tmp_path / f"key{index}" for index in range(5)]
+    publics = [make_key(key) for key in keys]
+    write_order(env, keys)
+    result = subprocess.run(  # noqa: S603
+        [str(FWD), "ensure"], check=True, capture_output=True, text=True
+    )
+    assert "more than 4 keys" in result.stderr
+    for index in range(4):
+        assert os.readlink(slot(env, f"identity-{index + 1}")) == str(keys[index])
+    assert not slot(env, "identity-5.pub").exists()
+    assert fwd("identities") == ",".join(publics[:4])
+
+
 def test_local_key_without_private_file(env: dict[str, str], tmp_path: Path) -> None:
     key = tmp_path / "agent-only"
     make_key(key)

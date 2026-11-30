@@ -27,7 +27,7 @@ in
       ];
       description = ''
         Key paths without .pub, most preferred first. Each key needs its .pub file. The private
-        key file is optional, for a key that is only in an agent. wlr-fwd uses the first two.
+        key file is optional, for a key that is only in an agent. wlr-fwd uses the first four.
       '';
     };
   };

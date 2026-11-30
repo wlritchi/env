@@ -15,6 +15,8 @@ set -euo pipefail
 #   wlr-fwd register PID             record the environment of the caller for tmux client PID
 #   wlr-fwd session-start PID        register a plain sshx session and select it
 #   wlr-fwd session-end PID          remove a plain sshx session and select again
+#   wlr-fwd identities               print the keys of the identity slots as TYPE BASE64,
+#                                    separated by commas (for WLR_FWD_IDENTITIES)
 #   wlr-fwd kind                     print local, remote, or none for the caller
 #   wlr-fwd local-socket ssh|ssh-fwd|gpg
 #                                    print the socket of a local agent
@@ -53,7 +55,7 @@ dir="$(state_dir)"
 dir="${dir%/}"
 none="$dir/no-agent"
 order_file="${XDG_CONFIG_HOME:-$HOME/.config}/wlrenv/ssh-identities"
-identity_slots=2
+identity_slots=4
 
 ensure_dir() {
     mkdir -p "$dir"
@@ -328,6 +330,18 @@ apply() {
     apply_identities
 }
 
+cmd_identities() {
+    local slot key list=''
+    for ((slot = 1; slot <= identity_slots; slot++)); do
+        [ -f "$dir/identity-$slot.pub" ] || continue
+        key="$(awk 'NR == 1 { print $1 " " $2 }' "$dir/identity-$slot.pub")"
+        if [ -n "$(valid_identities "$key")" ]; then
+            list+="${list:+,}$key"
+        fi
+    done
+    [ -z "$list" ] || printf '%s\n' "$list"
+}
+
 # Set the identity slots again for the selected client, for example after the local order
 # changed.
 refresh_identities() {
@@ -552,6 +566,9 @@ case "$command" in
         ;;
     session-end)
         cmd_select --gone "$1"
+        ;;
+    identities)
+        cmd_identities
         ;;
     kind)
         cmd_kind

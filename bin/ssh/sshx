@@ -88,17 +88,10 @@ fi
 identities=
 if [ -n "$agent_sock" ]; then
     # The identity slots hold the order of the selected client: on the user's machine, the local
-    # order. Send only TYPE BASE64 of each key, which contains no quote, so that the list can go
-    # in single quotes.
+    # order. wlr-fwd prints only keys of the form TYPE BASE64, which contain no quote, so the list
+    # can go in single quotes.
     "$fwd" ensure >/dev/null 2>&1 || true
-    for slot in 1 2; do
-        public="$HOME/.ssh/wlr-fwd/identity-$slot.pub"
-        [ -f "$public" ] || continue
-        key="$(awk 'NR == 1 { print $1 " " $2 }' "$public")"
-        if [[ $key =~ ^[A-Za-z0-9@.-]+\ [A-Za-z0-9+/]+={0,2}$ ]]; then
-            identities+="${identities:+,}$key"
-        fi
-    done
+    identities="$("$fwd" identities 2>/dev/null || true)"
     args+=(-o "ForwardAgent=$agent_sock")
 fi
 if [ -n "$pass_fwd_sock" ]; then

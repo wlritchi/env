@@ -608,6 +608,7 @@ def test_remote_disk_key_missing_from_agent_signs_here(
 ) -> None:
     public = tmp_path / "id_ed25519.pub"
     public.write_text("ssh-ed25519 AAAA test\n")
+    (tmp_path / "id_ed25519").write_text("private\n")
     listing = b"256 SHA256:test test (ED25519)\n"
     mocker.patch.object(
         wrapper,
@@ -620,3 +621,27 @@ def test_remote_disk_key_missing_from_agent_signs_here(
     run = mocker.patch.object(wrapper.subprocess, "run")
     assert wrapper.load_key(str(public), "remote") is True
     run.assert_not_called()
+
+
+def test_remote_agent_only_key_missing_from_agent_refuses(
+    wrapper: ModuleType,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # An identity slot of a remote client has only the public key, for any key type.
+    public = tmp_path / "identity-1.pub"
+    public.write_text("ecdsa-sha2-nistp256 AAAA test\n")
+    listing = b"256 SHA256:test test (ECDSA)\n"
+    mocker.patch.object(
+        wrapper,
+        "capture",
+        side_effect=[
+            subprocess.CompletedProcess([], 0, listing),
+            subprocess.CompletedProcess([], 1, b""),
+        ],
+    )
+    run = mocker.patch.object(wrapper.subprocess, "run")
+    assert wrapper.load_key(str(public), "remote") is False
+    run.assert_not_called()
+    assert "run wlr-ssh-add" in capsys.readouterr().err

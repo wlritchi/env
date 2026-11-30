@@ -246,9 +246,12 @@ def load_key(keyfile: str, kind: str) -> bool:
     if keys.returncode == 0 and parts[1] in keys.stdout.split():
         return True
     if kind != "local":
-        # Without the agent, ssh-keygen would use the hardware key of this machine, which the
-        # user is not at. A key file on disk can still sign here.
-        if parts[-1].startswith(b"(") and b"-SK" in parts[-1]:
+        # For a remote client, an identity slot has no private key file, so only the agent can
+        # sign. With a hardware key file, ssh-keygen would use the hardware key of this machine,
+        # which the user is not at. Another key file on disk can still sign here.
+        if not private.is_file() or (
+            parts[-1].startswith(b"(") and b"-SK" in parts[-1]
+        ):
             where = (
                 "no agent is forwarded (for example over mosh)"
                 if kind == "none"

@@ -4,6 +4,7 @@
 
 - The user has two YubiKeys with different connectors (USB A and USB C), and uses the one that
   fits the machine that they are at. So each machine has a preferred order of the two keys.
+  The order can also have other keys, for example a fingerprint key of that machine.
 - ssh and git ask for the keys in the order of the machine that the user is at (the selected
   client, see `docs/specs/2026-11-29-agent-selection-design.md`). This also applies on a remote
   machine and in tmux panes.
@@ -52,8 +53,8 @@ agent (for example Secretive on macOS) has only the `.pub` file.
 
 ### Identity files that follow the selected client
 
-`wlr-fwd` keeps four more files in its state directory: `identity-1`, `identity-1.pub`,
-`identity-2`, and `identity-2.pub`. `apply` sets them for the selected client:
+`wlr-fwd` keeps four identity slots in its state directory. Slot N is the files `identity-N` and
+`identity-N.pub`. `apply` sets them for the selected client:
 
 | File | Local client | Remote client with a list | Remote client without a list, or mosh |
 | --- | --- | --- | --- |
@@ -69,8 +70,8 @@ this machine (as with `wlr-sk-helper`). `apply` removes `identity-N` before it w
 order. It keeps the current behavior: ssh asks the forwarded agent for the keys in the order of
 this machine.
 
-If a list has fewer than two keys, `apply` removes the files of the slots that are not used. If
-it has more than two, `wlr-fwd` uses the first two and prints a warning.
+If a list has fewer than four keys, `apply` removes the files of the slots that are not used. If
+it has more than four, `wlr-fwd` uses the first four and prints a warning.
 
 `wlr-fwd ensure`, `session-start`, and `tmux-setup` also make `~/.ssh/wlr-fwd` a link to the
 state directory. The state directory is different on each platform, and on macOS
@@ -82,9 +83,9 @@ activation, so that a changed order applies at once.
 
 ### Sending the list over ssh
 
-`sshx` reads `~/.ssh/wlr-fwd/identity-1.pub` and `identity-2.pub`. On the user's machine, these
-are the local order. On a chained connection, they are the list of the selected client. `sshx`
-keeps the key type and the base64 field of each key, and removes the comment. If `sshx` forwards
+`sshx` gets the keys of the slots from `wlr-fwd identities`. On the user's machine, these are the
+local order. On a chained connection, they are the list of the selected client. `wlr-fwd` keeps
+the key type and the base64 field of each key, and removes the comment. If `sshx` forwards
 an agent, its remote command exports the keys as `WLR_FWD_IDENTITIES` before
 `wlr-fwd session-start` and before the `--exec` command. Commas separate the keys, and the value
 is in single quotes. A newline would make bash quote the remote command as `$'...'`, which not
@@ -103,6 +104,8 @@ The managed `dotfiles/.ssh/config` starts with:
 ```
 IdentityFile ~/.ssh/wlr-fwd/identity-1
 IdentityFile ~/.ssh/wlr-fwd/identity-2
+IdentityFile ~/.ssh/wlr-fwd/identity-3
+IdentityFile ~/.ssh/wlr-fwd/identity-4
 Include ~/.ssh/config.d/*
 
 Host *
@@ -112,7 +115,7 @@ Host *
 ssh skips an `IdentityFile` that does not exist. It prints `no such identity` only if it gets to
 that slot, after the keys before it failed. If only `identity-N.pub` exists, ssh uses the key from
 the agent. `IdentityFile` values add up, so an `IdentityFile` in a host-specific
-`Host` block comes after the two slots.
+`Host` block comes after the slots.
 
 `~/.ssh/config.d/identities` goes away.
 
@@ -126,7 +129,8 @@ this value. `config/git/local.template` and the `~/.gitconfig` of each machine n
 a machine where nothing has made the links yet. `load_key` does not change: the public key is
 `identity-1.pub`, and the private key is `identity-1`. For a local client, `identity-1` is a link
 to the key file, which the signer gives to `wlr-ssh-add`. For a remote client, it does not exist,
-and the signer checks the forwarded agent, as now.
+and the signer checks the forwarded agent. If the agent does not have the key, the signer stops
+with a message, for any key type: without a private key file, ssh-keygen cannot sign.
 
 `sshx` no longer sets `GIT_CONFIG_*`.
 
@@ -151,13 +155,16 @@ A remote machine with an older `wlr-fwd` ignores `WLR_FWD_IDENTITIES`. A client 
 
 ## Limits
 
-- git signs only with the key in slot 1. If the user's machine has the other YubiKey, signing
-  fails. ssh authentication tries slot 2 next.
+- git signs only with the key in slot 1. If the user's machine has only another key, signing
+  fails. ssh authentication tries the next slots.
 - A plain `sshx` shell uses the identities of the selected client, not of its own connection.
   ssh configuration cannot take a value for each shell. `session-start` selects the session, but
   activity of another client can change the selection.
 - A plain `ssh` connection (not `sshx`) sends no list, so the remote machine uses its own order.
-- There are two slots.
+- There are four slots.
+- A key that only a separate agent holds (for example a TPM or Secure Enclave agent on Linux) is
+  not in the local or forwarding ssh-agent, so ssh cannot use it through the slots. On macOS,
+  Secretive is the local and the forwarding agent, so its keys work.
 
 ## Testing
 
