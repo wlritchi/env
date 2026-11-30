@@ -29,7 +29,13 @@ def get_detached_tmux_sessions() -> list[str]:
         )
         if result.returncode != 0:
             return []
-        return [s.strip() for s in result.stdout.strip().split("\n") if s.strip()]
+        # wlr-start-* are placeholder sessions that keep a starting server alive while it
+        # restores (lib/wlr-tmux.bash); their starters remove them.
+        return [
+            s.strip()
+            for s in result.stdout.strip().split("\n")
+            if s.strip() and not s.strip().startswith("wlr-start-")
+        ]
     except (subprocess.CalledProcessError, FileNotFoundError):
         return []
 

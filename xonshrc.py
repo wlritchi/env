@@ -9,6 +9,7 @@ import random
 import shlex
 import subprocess
 import sys
+import time
 from base64 import b64decode, b64encode
 from collections import defaultdict
 from collections.abc import Callable
@@ -49,6 +50,7 @@ from openai import OpenAI
 from pygments.token import Token
 from pytimeparse.timeparse import timeparse
 from xonsh.built_ins import XSH
+from xonsh.events import events
 from xonsh.pyghooks import register_custom_pygments_style
 from xonsh.xontribs import xontribs_load
 from xonsh.xoreutils import _which
@@ -487,9 +489,62 @@ def _setup() -> None:
             return
         XSH.builtins.execx(result.stdout)
 
+    def setup_tmux_host_env() -> None:
+        """Take the host-level variables from tmux before a command, at most once a minute.
+
+        A pane keeps the environment that it started with, so a pane that started before the
+        graphical session does not get WAYLAND_DISPLAY and the others otherwise.
+        See docs/specs/2026-11-29-tmux-first-use-design.md.
+        """
+        env_cmd = (
+            Path(XSH.env.get('WLR_ENV_PATH', Path.home() / '.wlrenv'))
+            / 'bin/tmux/wlr-tmux-env'
+        )
+        try:
+            names = subprocess.run(  # noqa: S603
+                [env_cmd, 'names'],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=5,
+            ).stdout.split()
+        except (OSError, subprocess.SubprocessError):
+            return
+        host_vars = frozenset(names)
+        last_check = -60.0
+
+        @events.on_precommand
+        def refresh_tmux_host_env(cmd: str, **_kwargs: object) -> None:
+            nonlocal last_check
+            now = time.monotonic()
+            if now - last_check < 60:
+                return
+            last_check = now
+            try:
+                result = subprocess.run(
+                    ['tmux', 'show-environment', '-g'],  # noqa: S607
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=2,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return
+            if result.returncode != 0:
+                return
+            for line in result.stdout.splitlines():
+                if line.startswith('-'):
+                    if line[1:] in host_vars:
+                        XSH.env.pop(line[1:], None)
+                    continue
+                name, _, value = line.partition('=')
+                if name in host_vars and XSH.env.get(name) != value:
+                    XSH.env[name] = value
+
     prepare_aliases()
     prepare_packages()
     setup_mise()
+    setup_tmux_host_env()
 
 
 _setup()

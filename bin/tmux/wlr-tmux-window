@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resume or reattach a tmux window by name (see docs/specs/2026-11-29-tmux-first-use-design.md).
+# Starts the server if needed and waits until it has restored the saved sessions. Then:
+#   - if SESSION has a window NAME whose pane is dead or runs only a shell (resurrect gives a shell
+#     to a restored pane whose program it does not restart), runs COMMAND in that pane;
+#   - if the window runs another program, leaves it alone;
+#   - if there is no window NAME, makes it (and SESSION, if needed) with COMMAND.
+# Prints the target, SESSION:NAME.
+#
+# Usage: wlr-tmux-window [-s SESSION] [-c DIR] NAME -- COMMAND...
+#   SESSION defaults to NAME, DIR to the current directory.
+#
+# Dependencies: tmux, ps
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../../lib/wlr-tmux.bash
+source "$script_dir/../../lib/wlr-tmux.bash"
+
+usage() {
+    sed -n '13,14p' "$0" >&2
+    exit 2
+}
+
+session=
+dir=$PWD
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -s) session=${2:?}; shift 2 ;;
+        -c) dir=${2:?}; shift 2 ;;
+        --) usage ;;
+        -*) usage ;;
+        *) break ;;
+    esac
+done
+[ $# -ge 3 ] && [ "$2" = -- ] || usage
+name=$1
+shift 2
+session=${session:-$name}
+
+if ! tmux_bin="$(wlr_find_tmux)"; then
+    echo "wlr-tmux-window: tmux not found" >&2
+    exit 127
+fi
+tmx() {
+    "${wlr_tmux_clean_env[@]}" "$tmux_bin" "$@"
+}
+
+placeholder=
+if ! tmx list-sessions >/dev/null 2>&1; then
+    placeholder="wlr-start-$$"
+    wlr_tmux_start "$tmux_bin" "$placeholder"
+fi
+wlr_tmux_wait_ready "$tmux_bin" || echo "wlr-tmux-window: tmux did not finish restoring" >&2
+
+# A pane is idle if its process is a shell and that shell is the foreground process group of its
+# terminal. xonsh runs as python.
+pane_is_idle() {
+    local pane_pid=$1 tpgid args
+    tpgid=$(ps -o tpgid= -p "$pane_pid" 2>/dev/null | tr -d ' ') || return 1
+    [ "$tpgid" = "$pane_pid" ] || return 1
+    args=$(ps -o args= -p "$pane_pid" 2>/dev/null) || return 1
+    case "${args%% *}" in
+        -* | */bash | bash | */sh | sh | */dash | dash | */zsh | zsh | */fish | fish) return 0 ;;
+        */xonsh | xonsh) return 0 ;;
+        *python*) [[ $args == *xonsh* ]] ;;
+        *) return 1 ;;
+    esac
+}
+
+if ! tmx has-session -t "=$session" 2>/dev/null; then
+    tmx new-session -d -s "$session" -n "$name" -c "$dir" -- "$@"
+else
+    pane=
+    while IFS=$'\t' read -r window_name pane_id pane_dead pane_pid; do
+        if [ "$window_name" = "$name" ]; then
+            pane="$pane_id $pane_dead $pane_pid"
+            break
+        fi
+    done < <(tmx list-panes -s -t "=$session" \
+        -F '#{window_name}'$'\t''#{pane_id}'$'\t''#{pane_dead}'$'\t''#{pane_pid}')
+    if [ -z "$pane" ]; then
+        tmx new-window -d -t "=$session:" -n "$name" -c "$dir" -- "$@"
+    else
+        read -r pane_id pane_dead pane_pid <<<"$pane"
+        if [ "$pane_dead" = 1 ] || pane_is_idle "$pane_pid"; then
+            tmx respawn-pane -k -t "$pane_id" -c "$dir" -- "$@"
+        fi
+    fi
+fi
+
+[ -z "$placeholder" ] || tmx kill-session -t "=$placeholder" 2>/dev/null || true
+printf '%s:%s\n' "$session" "$name"

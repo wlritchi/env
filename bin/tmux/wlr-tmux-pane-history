@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Restore tmux pane contents from resurrect archives via fzf.
+#
+# Usage: wlr-tmux-pane-history [pane-id]
+# Example: wlr-tmux-pane-history                # current tmux pane
+#          wlr-tmux-pane-history main:2.1       # explicit session:window.pane
+#
+# wlr-tmux-repair-pane-contents replaces torn captures by itself before each restore
+# (docs/specs/2026-11-29-tmux-first-use-design.md); this is for the cases that it does not catch.
+#
+# Dependencies: tmux, fzf, tar
+#
+# Prints the chosen capture to stdout.
+
+set -euo pipefail
+
+RESURRECT_DIR="${TMUX_RESURRECT_DIR:-$HOME/.local/share/tmux/resurrect}"
+
+if [ $# -gt 1 ]; then
+    echo "Usage: $(basename "$0") [pane-id]" >&2
+    exit 2
+fi
+
+pane_id="${1:-}"
+if [ -z "$pane_id" ]; then
+    pane_id=$(tmux display-message -p '#S:#I.#P' 2>/dev/null) || {
+        echo "not in tmux; pass pane id (session:window.pane) explicitly" >&2
+        exit 1
+    }
+fi
+
+if [ ! -d "$RESURRECT_DIR" ]; then
+    echo "resurrect dir not found: $RESURRECT_DIR" >&2
+    exit 1
+fi
+
+if ! command -v fzf >/dev/null 2>&1; then
+    echo "fzf not found in PATH" >&2
+    exit 1
+fi
+
+tmpdir=$(mktemp -d -t resurrect-restore.XXXXXX)
+trap 'rm -rf "$tmpdir"' EXIT
+
+shopt -s nullglob
+archives=("$RESURRECT_DIR"/pane_contents.*.tar.gz)
+shopt -u nullglob
+
+if [ ${#archives[@]} -eq 0 ]; then
+    echo "no pane_contents archives in $RESURRECT_DIR" >&2
+    exit 1
+fi
+
+member="./pane_contents/pane-${pane_id}"
+
+extracted=0
+for archive in "${archives[@]}"; do
+    base=${archive##*/}
+    stamp=${base#pane_contents.}
+    stamp=${stamp%.tar.gz}
+
+    out="$tmpdir/$stamp"
+    # tar -O streams a single member to stdout. If the member is missing,
+    # tar exits nonzero and we drop the (empty) output file.
+    if tar xzOf "$archive" "$member" >"$out" 2>/dev/null && [ -s "$out" ]; then
+        extracted=$((extracted + 1))
+    else
+        rm -f "$out"
+    fi
+done
+
+if [ $extracted -eq 0 ]; then
+    echo "no captures found for pane $pane_id in $RESURRECT_DIR" >&2
+    exit 1
+fi
+
+# Newest first.
+selection=$(cd "$tmpdir" && ls -1 | sort -r | fzf \
+    --prompt="pane ${pane_id} > " \
+    --preview='cat -- {}' \
+    --preview-window=right:70% \
+    --height=90% \
+    --reverse) || exit 130
+
+cat -- "$tmpdir/$selection"

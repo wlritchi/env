@@ -660,4 +660,4 @@ environment {
 
 spawn-at-startup "bash" "-c" "command -v niri-spacer && niri-spacer"
 spawn-at-startup "bash" "-c" "sleep 5; wlr-niri-restore-mosh"
-spawn-at-startup "bash" "-c" "command -v tmux && wlr-fix-tmux-resurrect && wlr-ensure-tmux-running && wlr-niri-restore-tmux"
+spawn-at-startup "bash" "-c" "command -v tmux && { wlr-ensure-tmux-running; wlr-niri-restore-tmux; }"

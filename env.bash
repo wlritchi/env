@@ -350,25 +350,29 @@ wlr_setup_conda() {
 unset wlr_setup_conda
 
 
+# env-only mode (wlr-tmux-on-start): stop when the environment variables are set
+if [ -n "$WLR_ENV_ONLY" ]; then
+    return 0 2>/dev/null || exit 0
+fi
+
+
 # push env into dbus and systemd, from a local shell outside tmux only (in practice, the login
 # shell that starts the graphical session). Leave out per-connection variables and reentrancy
 # guards: services and tmux servers that start later would get them
-# (see docs/specs/2026-11-29-agent-selection-design.md).
+# (see docs/specs/2026-11-29-agent-selection-design.md). A tmux server that runs already gets
+# the host-level variables (docs/specs/2026-11-29-tmux-first-use-design.md).
 if [ -n "$wlr_interactive" ] && [ -z "$TMUX" ] && [ -z "$SSH_CONNECTION" ]; then
+    . "$WLR_ENV_PATH/lib/wlr-tmux.bash"
     wlr_env_names=()
     while IFS= read -r wlr_env_name; do
-        case "$wlr_env_name" in
-            SSH_*|TMUX|TMUX_*|GIT_CONFIG_*|PASSWORD_STORE_GPG_OPTS|WLR_FWD_*) ;;
-            WLR_TMUX|WLR_XONSH|WLR_NAMED_TERM|WLR_FIRST_SHELL|WLR_REATTACHED) ;;
-            _|PWD|OLDPWD|SHLVL) ;;
-            *) wlr_env_names+=("$wlr_env_name") ;;
-        esac
+        wlr_env_name_is_local "$wlr_env_name" || wlr_env_names+=("$wlr_env_name")
     done < <(compgen -e)
     if command -v dbus-update-activation-environment >/dev/null 2>&1; then
         dbus-update-activation-environment --systemd "${wlr_env_names[@]}"
     elif command -v systemctl >/dev/null 2>&1; then
         systemctl --user import-environment "${wlr_env_names[@]}"
     fi
+    "$WLR_ENV_PATH/bin/tmux/wlr-tmux-env" push >/dev/null 2>&1 || true
     unset wlr_env_name wlr_env_names
 fi
 
@@ -487,18 +491,22 @@ command -v moshx > /dev/null 2>&1 && alias mosh='moshx'
 
 # Only replace cd with pushd wrapper if not in IDE/tool environments
 if [ -z "$INTELLIJ_ENVIRONMENT_READER" ] && [ -z "$VSCODE_RESOLVING_ENVIRONMENT" ] && [ -z "$CLAUDECODE" ]; then
+    # The status is that of pushd or popd, not of the fnm check.
     __cd() {
         if [ $# -eq 0 ]; then
-            popd >/dev/null 2>&1
+            popd >/dev/null 2>&1 || return
         else
-            pushd -- "$1" >/dev/null
+            pushd -- "$1" >/dev/null || return
         fi
-        [ -n "$FNM_MULTISHELL_PATH" ] && fnm use --silent-if-unchanged
+        [ -z "$FNM_MULTISHELL_PATH" ] || fnm use --silent-if-unchanged
     }
 else
+    # The status is that of cd, not of the fnm check.
     __cd() {
-        [ $# -gt 0 ] && builtin cd "$@"
-        [ -n "$FNM_MULTISHELL_PATH" ] && fnm use --silent-if-unchanged
+        if [ $# -gt 0 ]; then
+            builtin cd "$@" || return
+        fi
+        [ -z "$FNM_MULTISHELL_PATH" ] || fnm use --silent-if-unchanged
     }
 fi
 alias cd='__cd'

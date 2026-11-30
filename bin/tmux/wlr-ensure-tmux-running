@@ -2,8 +2,9 @@
 set -euo pipefail
 
 # Start the tmux server if it does not run, with a clean global environment
-# (see docs/specs/2026-11-29-agent-selection-design.md), and give tmux-continuum time to restore
-# the saved sessions.
+# (see docs/specs/2026-11-29-agent-selection-design.md), and wait until it has restored the saved
+# sessions (docs/specs/2026-11-29-tmux-first-use-design.md). Then copy the host-level variables of
+# this process (the niri startup) into the global environment.
 #
 # Dependencies: tmux
 
@@ -16,11 +17,18 @@ if ! tmux_bin="$(wlr_find_tmux)"; then
     exit 127
 fi
 
-if "$tmux_bin" list-sessions >/dev/null 2>&1; then
-    exit 0
+placeholder=
+if ! "$tmux_bin" list-sessions >/dev/null 2>&1; then
+    placeholder="wlr-start-$$"
+    wlr_tmux_start "$tmux_bin" "$placeholder"
 fi
 
-"${wlr_tmux_clean_env[@]}" "$tmux_bin" new-session -d
-
-echo "Waiting 30 seconds for tmux to finish restoring (there must be a better way)"
-sleep 30
+status=0
+wlr_tmux_wait_ready "$tmux_bin" || {
+    echo "wlr-ensure-tmux-running: tmux did not finish restoring" >&2
+    status=1
+}
+"$script_dir/wlr-tmux-env" push || true
+# Without saved sessions, the server stops here; the next user starts it again.
+[ -z "$placeholder" ] || "$tmux_bin" kill-session -t "=$placeholder" 2>/dev/null || true
+exit "$status"

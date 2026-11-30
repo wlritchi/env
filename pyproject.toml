@@ -46,6 +46,7 @@ wlr-niri-librewolf-host = 'wlrenv.niri.cli:librewolf_native_host_cli'
 wlr-niri-restore-mosh = 'wlrenv.niri.cli:restore_mosh_cli'
 wlr-niri-restore-tmux = 'wlrenv.niri.cli:restore_tmux_cli'
 wlr-niri-track-terminals = 'wlrenv.niri.cli:track_terminals_cli'
+wlr-tmux-repair-pane-contents = 'wlrenv.tmux_resurrect:main'
 xonsh = 'xonsh.main:main'
 
 [build-system]
@@ -124,6 +125,7 @@ select = [
 "src/wlrenv/rgshim.py" = ["T201", "S606"]  # CLI entry point prints errors and execs rg
 "src/wlrenv/secwrap.py" = ["T201"]  # CLI entry point uses print for errors
 "src/wlrenv/pass_fwd/cli.py" = ["T201"]  # CLI prints the socket path for sshx
+"src/wlrenv/tmux_resurrect.py" = ["T201"]  # CLI reports each replaced capture to the start log
 "lib/git-ssh-sign.py" = ["T201"]  # git signing program reports errors on stderr
 
 [tool.codespell]

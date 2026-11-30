@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# The host-level variables in the global environment of tmux
+# (see docs/specs/2026-11-29-tmux-first-use-design.md).
+#
+# Usage:
+#   wlr-tmux-env names             print the names of the host variables, one on each line
+#   wlr-tmux-env push              copy the host variables that are set here into the global
+#                                  environment of the running server
+#   wlr-tmux-env exports           print shell commands that set the host variables that tmux has
+#                                  and unset the ones that tmux has removed
+#   wlr-tmux-env refresh-cache     write the output of exports, with a time stamp, to the cache
+#                                  file that lib/wlr-tmux-env.bash reads
+#   wlr-tmux-env claude-session-start
+#                                  SessionStart hook of Claude Code: make each Bash command of the
+#                                  session source lib/wlr-tmux-env.bash
+#
+# Dependencies: tmux
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "$script_dir/../.." && pwd)"
+# shellcheck source=../../lib/wlr-tmux.bash
+source "$repo/lib/wlr-tmux.bash"
+
+# lib/wlr-tmux-env.bash sources this file, so it must be in a directory of this user only.
+cache_file="${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/wlr-tmux/host-env"
+
+is_host_var() {
+    local name
+    for name in "${wlr_tmux_host_vars[@]}"; do
+        [ "$name" = "$1" ] && return 0
+    done
+    return 1
+}
+
+cmd_push() {
+    local tmux_bin name args=()
+    tmux_bin="$(wlr_find_tmux)" || return 0
+    "$tmux_bin" list-sessions >/dev/null 2>&1 || return 0
+    for name in "${wlr_tmux_host_vars[@]}"; do
+        [ -n "${!name:-}" ] || continue
+        args+=(set-environment -g "$name" "${!name}" ';')
+    done
+    [ "${#args[@]}" -eq 0 ] || "$tmux_bin" "${args[@]:0:${#args[@]}-1}"
+}
+
+cmd_exports() {
+    local tmux_bin line name
+    tmux_bin="$(wlr_find_tmux)" || return 0
+    while IFS= read -r line; do
+        case "$line" in
+            -*)
+                name=${line#-}
+                if is_host_var "$name"; then
+                    printf 'unset %s\n' "$name"
+                fi
+                ;;
+            *=*)
+                name=${line%%=*}
+                if is_host_var "$name"; then
+                    printf 'export %s=%q\n' "$name" "${line#*=}"
+                fi
+                ;;
+        esac
+    done < <("$tmux_bin" show-environment -g 2>/dev/null || true)
+}
+
+cmd_refresh_cache() {
+    local tmp dir=${cache_file%/*}
+    mkdir -p -m 0700 "$dir"
+    if ! [ -O "$dir" ]; then
+        echo "wlr-tmux-env: $dir belongs to another user" >&2
+        return 1
+    fi
+    chmod 0700 "$dir"
+    tmp="$(mktemp "$cache_file.XXXXXX")"
+    {
+        printf 'WLR_TMUX_ENV_STAMP=%s\n' "$(date +%s)"
+        cmd_exports
+    } >"$tmp"
+    mv -f "$tmp" "$cache_file"
+}
+
+cmd_claude_session_start() {
+    local line=". \"$repo/lib/wlr-tmux-env.bash\""
+    [ -n "${CLAUDE_ENV_FILE:-}" ] || return 0
+    grep -qxF -- "$line" "$CLAUDE_ENV_FILE" 2>/dev/null || printf '%s\n' "$line" >>"$CLAUDE_ENV_FILE"
+}
+
+case "${1:-}" in
+    names) printf '%s\n' "${wlr_tmux_host_vars[@]}" ;;
+    push) cmd_push ;;
+    exports) cmd_exports ;;
+    refresh-cache) cmd_refresh_cache ;;
+    claude-session-start) cmd_claude_session_start ;;
+    *)
+        sed -n '4,17p' "$0" >&2
+        exit 2
+        ;;
+esac

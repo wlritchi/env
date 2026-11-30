@@ -65,6 +65,18 @@
     }
   },
   "feedbackDrafts": "off",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "\"$HOME/.wlrenv/bin/tmux/wlr-tmux-env\" claude-session-start",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
   "maxProseWidth": 100,
   "model": "opus",
   "modelSettings": {

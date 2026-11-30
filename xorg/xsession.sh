@@ -83,7 +83,6 @@ systemctl --no-block --user start xsession.target
 
 if cmd_exists tmux; then
     (
-        wlr-fix-tmux-resurrect
         wlr-ensure-tmux-running
         wlr-open-tmux-sessions
     ) &

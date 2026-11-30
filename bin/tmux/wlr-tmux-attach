@@ -23,8 +23,27 @@ fi
 # tmux runs with the PID of this process, because exec keeps it.
 "$script_dir/../ssh/wlr-fwd" register "$$" || true
 
-if ! "$tmux_bin" list-sessions >/dev/null 2>&1; then
-    "$script_dir/wlr-fix-tmux-resurrect" >/dev/null 2>&1 || true
+# With a session name, the session must not exist before the restore: resurrect does not restore
+# a session that exists, so the saved windows of that session would be lost. Thus start the
+# server with a placeholder session, wait for the restore, and remove the placeholder only after
+# new-session (a server with no sessions stops).
+# (see docs/specs/2026-11-29-tmux-first-use-design.md)
+session_name=
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    case "${args[i]}" in
+        -s) session_name=${args[i + 1]:-} ;;
+        -s?*) session_name=${args[i]#-s} ;;
+    esac
+done
+
+after=()
+if [ -n "$session_name" ]; then
+    if ! "$tmux_bin" list-sessions >/dev/null 2>&1; then
+        placeholder="wlr-start-$$"
+        wlr_tmux_start "$tmux_bin" "$placeholder" && after=(';' kill-session -t "=$placeholder")
+    fi
+    wlr_tmux_wait_ready "$tmux_bin" || echo "wlr-tmux-attach: tmux did not finish restoring" >&2
 fi
 
-exec "${wlr_tmux_clean_env[@]}" "$tmux_bin" new-session "$@"
+exec "${wlr_tmux_clean_env[@]}" "$tmux_bin" new-session "$@" "${after[@]}"

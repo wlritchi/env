@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Runs once when a tmux server starts, from ~/.tmux.conf
+# (see docs/specs/2026-11-29-tmux-first-use-design.md). Sets the canonical global environment,
+# repairs torn pane-contents saves, restores the saved sessions, and then sets @wlr-ready, for
+# which wlr_tmux_wait_ready waits.
+#
+# Usage: wlr-tmux-on-start SOCKET
+#
+# Dependencies: tmux, tmux-resurrect (optional), wlr-tmux-repair-pane-contents (optional)
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "$script_dir/../.." && pwd)"
+# shellcheck source=../../lib/wlr-tmux.bash
+source "$repo/lib/wlr-tmux.bash"
+
+socket=${1:?usage: wlr-tmux-on-start SOCKET}
+tmux_bin="$(wlr_find_tmux)"
+
+log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/wlrenv"
+mkdir -p "$log_dir"
+log_file="$log_dir/tmux-on-start.log"
+
+log() {
+    printf '%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$*" >>"$log_file"
+}
+
+tmx() {
+    "$tmux_bin" -S "$socket" "$@"
+}
+
+# Runs the commands in one tmux call. The arguments are commands that each end with ";".
+tmx_batch() {
+    [ "$#" -gt 0 ] || return 0
+    tmx "${@:1:$#-1}"
+}
+
+# Waiters must not wait for the full timeout when a step fails.
+mark_ready() {
+    local status=$?
+    [ "$status" -eq 0 ] || log "a step failed (status $status); the server is ready anyway"
+    tmx set-option -g @wlr-ready 1 || true
+    log "ready: $socket"
+}
+trap mark_ready EXIT
+
+# Variables of the process that started the server, which other panes must not get.
+unset_starter_vars() {
+    local line name args=()
+    while IFS= read -r line; do
+        name=${line%%=*}
+        case "$name" in
+            -*) continue ;;
+            TERM_PROGRAM | TERM_PROGRAM_VERSION | WINDOWID) ;;
+            INVOCATION_ID | JOURNAL_STREAM | MANAGERPID | SYSTEMD_EXEC_PID | NOTIFY_SOCKET) ;;
+            FNM_* | CLAUDECODE | CLAUDE_CODE_ENTRYPOINT | WLR_ENV_ONLY) ;;
+            WLR_TMUX | WLR_NAMED_TERM | WLR_FIRST_SHELL | WLR_REATTACHED) ;;
+            *) continue ;;
+        esac
+        args+=(set-environment -gu "$name" ';')
+    done < <(tmx show-environment -g)
+    tmx_batch "${args[@]}"
+}
+
+# Runs env.bash without prompts, and copies the variables that it exports into the global
+# environment. The PATH entry of fnm is left out, because env.bash makes one for each pane.
+set_canonical_env() {
+    local entry name value args=()
+    while IFS= read -r -d '' entry; do
+        name=${entry%%=*}
+        value=${entry#*=}
+        [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+        wlr_tmux_name_is_local "$name" && continue
+        if [ "$name" = PATH ]; then
+            value=$(printf '%s' "$value" | tr ':' '\n' | { grep -v fnm_multishells || true; } | paste -sd: -)
+        fi
+        args+=(set-environment -g "$name" "$value" ';')
+    done < <(WLR_ENV_ONLY=1 "${wlr_tmux_clean_env[@]}" bash --noprofile --norc -c \
+        '. "$1/env.bash" </dev/null >/dev/null 2>&1; exec env -0' _ "$repo")
+    tmx_batch "${args[@]}"
+}
+
+resurrect_dir() {
+    local dir
+    dir=$(tmx show-options -gqv @resurrect-dir)
+    if [ -n "$dir" ]; then
+        # resurrect expands a leading ~ and $HOME itself.
+        dir=${dir/#\~/$HOME}
+        dir=${dir//\$HOME/$HOME}
+    elif [ -d "${XDG_DATA_HOME:-$HOME/.local/share}/tmux/resurrect" ]; then
+        dir="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/resurrect"
+    else
+        dir="$HOME/.tmux/resurrect"
+    fi
+    printf '%s\n' "$dir"
+}
+
+repair_pane_contents() {
+    local dir
+    dir=$(resurrect_dir)
+    [ -d "$dir" ] || return 0
+    if command -v wlr-tmux-repair-pane-contents >/dev/null 2>&1; then
+        wlr-tmux-repair-pane-contents --resurrect-dir "$dir" >>"$log_file" 2>&1 ||
+            log "wlr-tmux-repair-pane-contents failed"
+    else
+        log "wlr-tmux-repair-pane-contents is not installed; only fixing the last link"
+        "$script_dir/wlr-fix-tmux-resurrect" >>"$log_file" 2>&1 || true
+    fi
+}
+
+restore() {
+    local restore_script="" i
+    # ~/.tmux.conf runs tpm, which loads the plugins, before it runs this script.
+    for i in $(seq 5); do
+        restore_script=$(tmx show-options -gqv @resurrect-restore-script-path)
+        [ -z "$restore_script" ] || break
+        sleep 0.2
+    done
+    if [ -z "$restore_script" ]; then
+        log "tmux-resurrect is not loaded; nothing to restore"
+        return 0
+    fi
+    log "restoring with $restore_script"
+    tmx run-shell "$restore_script"
+}
+
+log "start: $socket"
+# A server that started before ~/.tmux.conf had this hook runs it at the first source-file. Its
+# sessions are live, so do not restore into it.
+server_start=$(tmx list-sessions -F '#{start_time}' 2>/dev/null | head -n 1)
+if [ -n "$server_start" ] && [ $(($(date +%s) - server_start)) -gt "${WLR_TMUX_FRESH_SECONDS:-120}" ]; then
+    log "the server started at $server_start, not now; not restoring"
+    exit 0
+fi
+unset_starter_vars
+set_canonical_env
+repair_pane_contents
+restore
