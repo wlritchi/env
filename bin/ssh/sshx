@@ -3,8 +3,9 @@ set -euo pipefail
 
 # ssh wrapper to apply several fixes:
 # - if running inside tmux, set WLR_TMUX=n on the remote to avoid tmux-in-tmux
-# - forward the ssh-agent whose keys need a confirmation on this machine, and point git on the
-#   remote at the public key file of the signing key
+# - forward the ssh-agent whose keys need a confirmation on this machine, and send the SSH
+#   identity order of the machine that the user is at, so that ssh and git on the remote ask for
+#   the same YubiKey first (see docs/specs/2026-11-29-ssh-identity-order-design.md)
 # - if pass-fwd is running, forward its socket for the host so that pass on the remote can
 #   decrypt with the local YubiKey (see docs/specs/2026-10-09-pass-forwarding-design.md)
 # docs/specs/2026-11-29-agent-selection-design.md describes which agents these are, also when
@@ -84,14 +85,20 @@ cleanup=''
 if [ -n "$apply_tmux_fix" ]; then
     cmd="export WLR_TMUX=n; $cmd"
 fi
+identities=
 if [ -n "$agent_sock" ]; then
-    # TODO figure out how to identify which one's actually used
-    identity_file="$(grep -he '^IdentityFile ' "$HOME/.ssh/config.d/identities" "$HOME/.ssh/config" 2>/dev/null | head -n1 | cut -c14- || true)"
-    if [ -n "$identity_file" ] && [ -f "${identity_file/#\~/$HOME}.pub" ]; then
-        hash="$(sha256sum "${identity_file/#\~/$HOME}.pub" | cut -c-64)"
-        # locate corresponding file, patch git config via env
-        cmd='shopt -s nullglob; for file in "$HOME/.ssh/"*.pub; do if [ "$(sha256sum "$file" | cut -c-64)" == "'$hash'" ]; then eval "export GIT_CONFIG_KEY_${GIT_CONFIG_COUNT:-0}=gpg.format; export GIT_CONFIG_VALUE_${GIT_CONFIG_COUNT:-0}=ssh; export GIT_CONFIG_KEY_$((GIT_CONFIG_COUNT+1))=user.signingKey; export GIT_CONFIG_VALUE_$((GIT_CONFIG_COUNT+1))=${file@Q}"; export GIT_CONFIG_COUNT="$((GIT_CONFIG_COUNT+2))"; break; fi; done; '"$cmd"
-    fi
+    # The identity slots hold the order of the selected client: on the user's machine, the local
+    # order. Send only TYPE BASE64 of each key, which contains no quote, so that the list can go
+    # in single quotes.
+    "$fwd" ensure >/dev/null 2>&1 || true
+    for slot in 1 2; do
+        public="$HOME/.ssh/wlr-fwd/identity-$slot.pub"
+        [ -f "$public" ] || continue
+        key="$(awk 'NR == 1 { print $1 " " $2 }' "$public")"
+        if [[ $key =~ ^[A-Za-z0-9@.-]+\ [A-Za-z0-9+/]+={0,2}$ ]]; then
+            identities+="${identities:+,}$key"
+        fi
+    done
     args+=(-o "ForwardAgent=$agent_sock")
 fi
 if [ -n "$pass_fwd_sock" ]; then
@@ -111,6 +118,10 @@ if [ -n "$agent_sock$pass_fwd_sock" ]; then
     # Make this connection the selected client on the remote, for its tmux panes and services.
     cmd='wlr_fwd="$HOME/.wlrenv/bin/ssh/wlr-fwd"; if [ -x "$wlr_fwd" ]; then "$wlr_fwd" session-start "$$" || true; fi; '"$cmd"
     cleanup+='if [ -x "$wlr_fwd" ]; then "$wlr_fwd" session-end "$$" || true; fi; '
+fi
+if [ -n "$identities" ]; then
+    # Before session-start and the --exec command, so that wlr-fwd registers the list.
+    cmd="export WLR_FWD_IDENTITIES='$identities'; $cmd"
 fi
 if [ -n "$cleanup" ]; then
     cmd="cleanup() { $cleanup}; trap cleanup EXIT; $cmd"

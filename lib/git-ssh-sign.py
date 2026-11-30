@@ -306,8 +306,11 @@ def main() -> int:
                 snapshots.append(str(snapshot))
             if not confirm(description(payload), kind):
                 return 1
-        if (keyfile := values.get("-f")) and not load_key(keyfile, kind):
-            return 1
+        if keyfile := values.get("-f"):
+            # Make the identity slots that user.signingKey names, if nothing has made them yet.
+            capture([str(SSH_BIN / "wlr-fwd"), "ensure"])
+            if not load_key(keyfile, kind):
+                return 1
         return subprocess.run(  # noqa: S603
             ["ssh-keygen", *forwarded, *snapshots],  # noqa: S607
             input=stdin_payload,

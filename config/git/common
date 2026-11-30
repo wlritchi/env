@@ -1,6 +1,8 @@
 [user]
 	name = Luc Ritchie
 	email = luc.ritchie@gmail.com
+	# wlr-fwd points this at the preferred key of the machine that the user is at.
+	signingKey = ~/.ssh/wlr-fwd/identity-1.pub
 
 [alias]
 	rgrep = !git grep

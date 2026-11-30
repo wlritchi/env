@@ -6,8 +6,9 @@ set -euo pipefail
 # Ask for each passphrase once.
 #
 # Usage: wlr-ssh-add [KEY...]
-# Without KEY, load the IdentityFile keys of ~/.ssh/config and ~/.ssh/config.d/ that exist. Load
-# each key only into the agents that do not have it.
+# Without KEY, load the keys of the local identity order (~/.config/wlrenv/ssh-identities, see
+# docs/specs/2026-11-29-ssh-identity-order-design.md) that exist. Load each key only into the
+# agents that do not have it.
 #
 # Dependencies: ssh-add, ssh-keygen; SSH_ASKPASS with a display, or a terminal
 
@@ -24,12 +25,10 @@ fi
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
 fwd="${self%/*}/wlr-fwd"
 
-config_keys() {
-    local file
-    for file in "$HOME/.ssh/config" "$HOME/.ssh/config.d/"*; do
-        [ -f "$file" ] || continue
-        awk 'tolower($1) == "identityfile" { print $2 }' "$file"
-    done | sed "s|^~/|$HOME/|" | awk '!seen[$0]++'
+order_keys() {
+    local order="${XDG_CONFIG_HOME:-$HOME/.config}/wlrenv/ssh-identities"
+    [ -f "$order" ] || return 0
+    grep -v -e '^#' -e '^$' "$order" || true
 }
 
 has_key() {
@@ -114,7 +113,7 @@ keys=("$@")
 if [ ${#keys[@]} -eq 0 ]; then
     while IFS= read -r key; do
         [ -f "$key" ] && keys+=("$key")
-    done < <(config_keys)
+    done < <(order_keys)
 fi
 
 status=0

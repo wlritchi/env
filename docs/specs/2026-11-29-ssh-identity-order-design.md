@@ -72,17 +72,23 @@ this machine.
 If a list has fewer than two keys, `apply` removes the files of the slots that are not used. If
 it has more than two, `wlr-fwd` uses the first two and prints a warning.
 
-`wlr-fwd ensure` also makes `~/.ssh/wlr-fwd` a link to the state directory. The state directory
-is different on each platform, and on macOS `XDG_RUNTIME_DIR` is usually not set. ssh fails on an
-unset variable in `IdentityFile`, so the ssh and git configuration use the path under `~/.ssh`.
+`wlr-fwd ensure`, `session-start`, and `tmux-setup` also make `~/.ssh/wlr-fwd` a link to the
+state directory. The state directory is different on each platform, and on macOS
+`XDG_RUNTIME_DIR` is usually not set. ssh fails on an unset variable in `IdentityFile`, so the ssh
+and git configuration use the path under `~/.ssh`.
+
+`wlr-fwd ensure` also sets the slots again for the selected client. The Nix module runs it at
+activation, so that a changed order applies at once.
 
 ### Sending the list over ssh
 
 `sshx` reads `~/.ssh/wlr-fwd/identity-1.pub` and `identity-2.pub`. On the user's machine, these
 are the local order. On a chained connection, they are the list of the selected client. `sshx`
 keeps the key type and the base64 field of each key, and removes the comment. If `sshx` forwards
-an agent, its remote command exports the keys as `WLR_FWD_IDENTITIES` (one key on each line)
-before `wlr-fwd session-start` and before the `--exec` command. Thus `wlr-tmux-attach` (through
+an agent, its remote command exports the keys as `WLR_FWD_IDENTITIES` before
+`wlr-fwd session-start` and before the `--exec` command. Commas separate the keys, and the value
+is in single quotes. A newline would make bash quote the remote command as `$'...'`, which not
+all login shells can read. Thus `wlr-tmux-attach` (through
 `sshen`) and plain `sshx` sessions register it.
 
 `wlr-fwd` adds `WLR_FWD_IDENTITIES` to the registration file and reads it in `describe_client`.
@@ -103,8 +109,9 @@ Host *
     ...
 ```
 
-ssh ignores an `IdentityFile` that does not exist. If only `identity-N.pub` exists, ssh uses the
-key from the agent. `IdentityFile` values add up, so an `IdentityFile` in a host-specific
+ssh skips an `IdentityFile` that does not exist. It prints `no such identity` only if it gets to
+that slot, after the keys before it failed. If only `identity-N.pub` exists, ssh uses the key from
+the agent. `IdentityFile` values add up, so an `IdentityFile` in a host-specific
 `Host` block comes after the two slots.
 
 `~/.ssh/config.d/identities` goes away.

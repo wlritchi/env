@@ -14,6 +14,7 @@ REPO = Path(__file__).resolve().parents[1]
 FWD = REPO / "bin/ssh/wlr-fwd"
 SK_HELPER = REPO / "bin/ssh/wlr-sk-helper"
 SSH_ADD = REPO / "bin/ssh/wlr-ssh-add"
+SSHX = REPO / "bin/ssh/sshx"
 ATTACH = REPO / "bin/tmux/wlr-tmux-attach"
 TMUX_CONF = REPO / "dotfiles/.tmux.conf"
 
@@ -57,6 +58,8 @@ def env(
         "SSH_AUTH_SOCK",
         "WLR_FWD_GPG_SOCK",
         "WLR_FWD_KIND",
+        "WLR_FWD_IDENTITIES",
+        "XDG_CONFIG_HOME",
     ):
         monkeypatch.delenv(name, raising=False)
     home = tmp_path / "home"
@@ -229,6 +232,177 @@ def test_gpg_forward_follows_selection(
         session.wait()
     fwd("select")
     assert os.readlink(link) == str(pass_fwd_socket)
+
+
+def make_key(path: Path) -> str:
+    subprocess.run(  # noqa: S603
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", str(path)],  # noqa: S607
+        check=True,
+    )
+    return " ".join(Path(f"{path}.pub").read_text().split()[:2])
+
+
+def write_order(env: dict[str, str], keys: list[Path]) -> None:
+    order = Path(env["HOME"]) / ".config/wlrenv/ssh-identities"
+    order.parent.mkdir(parents=True, exist_ok=True)
+    order.write_text("".join(f"{key}\n" for key in keys))
+
+
+def slot(env: dict[str, str], name: str) -> Path:
+    return Path(env["HOME"]) / ".ssh/wlr-fwd" / name
+
+
+def test_local_client_gets_local_order(env: dict[str, str], tmp_path: Path) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    make_key(first)
+    make_key(second)
+    write_order(env, [first, second])
+    fwd("ensure")
+    assert os.readlink(Path(env["HOME"]) / ".ssh/wlr-fwd") == env["WLR_FWD_DIR"]
+    assert os.readlink(slot(env, "identity-1")) == str(first)
+    assert os.readlink(slot(env, "identity-1.pub")) == f"{first}.pub"
+    assert os.readlink(slot(env, "identity-2")) == str(second)
+    assert os.readlink(slot(env, "identity-2.pub")) == f"{second}.pub"
+
+    # A shorter order removes the slot that is no longer used.
+    write_order(env, [second])
+    fwd("ensure")
+    assert os.readlink(slot(env, "identity-1")) == str(second)
+    assert not slot(env, "identity-2").exists()
+    assert not slot(env, "identity-2.pub").is_symlink()
+
+
+def test_local_key_without_private_file(env: dict[str, str], tmp_path: Path) -> None:
+    key = tmp_path / "agent-only"
+    make_key(key)
+    key.unlink()
+    write_order(env, [key, tmp_path / "missing"])
+    fwd("ensure")
+    assert os.readlink(slot(env, "identity-1.pub")) == f"{key}.pub"
+    assert not slot(env, "identity-1").is_symlink()
+    assert not slot(env, "identity-2.pub").is_symlink()
+
+
+def test_remote_client_gets_its_list(
+    env: dict[str, str], sockets: Sockets, tmp_path: Path
+) -> None:
+    local = tmp_path / "local"
+    make_key(local)
+    write_order(env, [local])
+    first = make_key(tmp_path / "remote-first")
+    second = make_key(tmp_path / "remote-second")
+    agent = sockets.make("remote-agent")
+    session = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    try:
+        fwd(
+            "session-start",
+            str(session.pid),
+            extra={
+                "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
+                "SSH_AUTH_SOCK": str(agent),
+                "WLR_FWD_IDENTITIES": f"{first},bad 'key',{second}",
+            },
+        )
+        assert slot(env, "identity-1.pub").read_text() == f"{first}\n"
+        assert slot(env, "identity-2.pub").read_text() == f"{second}\n"
+        assert not slot(env, "identity-1").is_symlink()
+        assert not slot(env, "identity-2").is_symlink()
+        fingerprint = subprocess.run(  # noqa: S603
+            ["ssh-keygen", "-lf", str(slot(env, "identity-1.pub"))],  # noqa: S607
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        assert "ED25519" in fingerprint
+
+        fwd("session-end", str(session.pid))
+        assert os.readlink(slot(env, "identity-1")) == str(local)
+        assert os.readlink(slot(env, "identity-1.pub")) == f"{local}.pub"
+        assert not slot(env, "identity-2.pub").exists()
+    finally:
+        session.kill()
+        session.wait()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"SSH_AUTH_SOCK": ""},
+        {"WLR_FWD_KIND": "none", "WLR_FWD_IDENTITIES": ""},
+    ],
+    ids=["remote-without-list", "mosh"],
+)
+def test_client_without_list_gets_local_public_keys(
+    env: dict[str, str], tmp_path: Path, extra: dict[str, str]
+) -> None:
+    local = tmp_path / "local"
+    make_key(local)
+    write_order(env, [local])
+    session = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    try:
+        fwd(
+            "session-start",
+            str(session.pid),
+            extra={"SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22", **extra},
+        )
+        assert os.readlink(slot(env, "identity-1.pub")) == f"{local}.pub"
+        assert not slot(env, "identity-1").is_symlink()
+    finally:
+        session.kill()
+        session.wait()
+
+
+def test_sshx_sends_identity_order(
+    env: dict[str, str], sockets: Sockets, tmp_path: Path
+) -> None:
+    # Keys without private files, so that wlr-ssh-add has nothing to load.
+    keys = [tmp_path / "first", tmp_path / "second"]
+    publics = [make_key(key) for key in keys]
+    for key in keys:
+        key.unlink()
+    write_order(env, keys)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    sent = tmp_path / "sent"
+    stub = tools / "ssh"
+    stub.write_text(
+        f'#!/bin/sh\n[ "$1" = -G ] && exit 0\nprintf "%s\\0" "$@" >{sent}\n'
+    )
+    stub.chmod(0o755)
+    subprocess.run(  # noqa: S603
+        [str(SSHX), "example"],
+        env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"},
+        check=True,
+        capture_output=True,
+    )
+    args = sent.read_text().split("\0")[:-1]
+    remote_command = " ".join(args[args.index("--") + 1 :])
+
+    # Run the remote command as the remote login shell would, on a remote with its own home.
+    remote_home = tmp_path / "remote-home"
+    remote_home.mkdir()
+    (remote_home / ".wlrenv").symlink_to(REPO)
+    seen = tmp_path / "seen"
+    login_shell = tmp_path / "login-shell"
+    login_shell.write_text(
+        f'#!/bin/sh\ncat "$HOME/.ssh/wlr-fwd/identity-1.pub" '
+        f'"$HOME/.ssh/wlr-fwd/identity-2.pub" >{seen}\n'
+    )
+    login_shell.chmod(0o755)
+    subprocess.run(  # noqa: S603
+        ["bash", "-c", remote_command],  # noqa: S607
+        env={
+            **os.environ,
+            "HOME": str(remote_home),
+            "SHELL": str(login_shell),
+            "WLR_FWD_DIR": str(tmp_path / "remote-state"),
+            "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
+            "SSH_AUTH_SOCK": str(sockets.make("forwarded")),
+        },
+        check=True,
+        capture_output=True,
+    )
+    assert seen.read_text() == "".join(f"{public}\n" for public in publics)
 
 
 def test_sk_helper_refuses_for_remote_selection(env: dict[str, str]) -> None:

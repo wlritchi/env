@@ -2,11 +2,13 @@
 set -euo pipefail
 
 # Point fixed agent paths at the agents of the client that the user is at
-# (see docs/specs/2026-11-29-agent-selection-design.md).
+# (see docs/specs/2026-11-29-agent-selection-design.md), and the SSH identity slots at the keys of
+# that client, in its order (see docs/specs/2026-11-29-ssh-identity-order-design.md).
 #
 # Usage:
 #   wlr-fwd dir                      print the state directory
-#   wlr-fwd ensure                   make the state directory and links if they are missing
+#   wlr-fwd ensure                   make the state directory and links if they are missing, and
+#                                    set the identity slots again for the selected client
 #   wlr-fwd select [--socket PATH] [--pid PID] [--gone PID]
 #                                    select a client (PID, or else the most recently active
 #                                    one that is not GONE) and point the links at its agents
@@ -22,7 +24,8 @@ set -euo pipefail
 #                                    set the tmux global environment and select
 #
 # WLR_FWD_DIR overrides the state directory. WLR_FWD_LOCAL_SSH, WLR_FWD_LOCAL_SSH_FWD, and
-# WLR_FWD_LOCAL_GPG override the local agent sockets.
+# WLR_FWD_LOCAL_GPG override the local agent sockets. The local identity order is
+# ~/.config/wlrenv/ssh-identities (custom.ssh-identities.order in machines/ssh-identities.nix).
 #
 # Dependencies: tmux (for tmux clients); gpgconf and wlr-pass-fwd (optional)
 
@@ -49,6 +52,8 @@ state_dir() {
 dir="$(state_dir)"
 dir="${dir%/}"
 none="$dir/no-agent"
+order_file="${XDG_CONFIG_HOME:-$HOME/.config}/wlrenv/ssh-identities"
+identity_slots=2
 
 ensure_dir() {
     mkdir -p "$dir"
@@ -58,6 +63,26 @@ ensure_dir() {
         echo "wlr-fwd: $dir is not a directory that this user owns" >&2
         exit 1
     fi
+}
+
+lock() {
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$dir/lock"
+        flock 9
+    fi
+}
+
+# The ssh and git configuration use ~/.ssh/wlr-fwd, because the state directory is different on
+# each platform.
+link_ssh_dir() {
+    local link="$HOME/.ssh/wlr-fwd"
+    if [ -e "$link" ] && [ ! -L "$link" ]; then
+        echo "wlr-fwd: $link is not a link, so the SSH identity slots are not available" >&2
+        return 0
+    fi
+    [ "$(readlink "$link" 2>/dev/null)" = "$dir" ] && return 0
+    [ -d "$HOME/.ssh" ] || mkdir -m 700 "$HOME/.ssh"
+    ln -sfn "$dir" "$link"
 }
 
 mtime() {
@@ -123,10 +148,28 @@ local_socket() {
     esac
 }
 
-# Set kind, ssh_target, ssh_fwd_target, and gpg_target from the values of SSH_CONNECTION,
-# SSH_AUTH_SOCK, WLR_FWD_GPG_SOCK, and WLR_FWD_KIND of a client.
+# Print the public keys of a WLR_FWD_IDENTITIES value (keys separated by commas) that have the
+# form TYPE BASE64, one on each line.
+valid_identities() {
+    local key
+    local -a keys
+    IFS=, read -ra keys <<<"$1"
+    for key in "${keys[@]}"; do
+        if [[ $key =~ ^[A-Za-z0-9@.-]+\ [A-Za-z0-9+/]+={0,2}$ ]]; then
+            printf '%s\n' "$key"
+        fi
+    done
+}
+
+# Set kind, ssh_target, ssh_fwd_target, gpg_target, and identities from the values of
+# SSH_CONNECTION, SSH_AUTH_SOCK, WLR_FWD_GPG_SOCK, WLR_FWD_KIND, and WLR_FWD_IDENTITIES of a
+# client.
 describe_values() {
     local connection="$1" agent="$2" gpg="$3" forced="$4"
+    identities=
+    if [ -n "${5:-}" ]; then
+        identities="$(valid_identities "$5")"
+    fi
     if [ "$forced" = none ]; then
         kind=none
     elif [ -z "$connection" ]; then
@@ -164,7 +207,7 @@ describe_values() {
 # Read NUL-separated NAME=VALUE entries (a registration file or /proc/PID/environ) and describe
 # that client. A client with no readable environment counts as local.
 describe_client() {
-    local pid="$1" source='' entry connection='' agent='' gpg='' forced=''
+    local pid="$1" source='' entry connection='' agent='' gpg='' forced='' list=''
     if [ -f "$dir/clients/$pid.env" ]; then
         source="$dir/clients/$pid.env"
     elif [ -f "$dir/sessions/$pid.env" ]; then
@@ -179,16 +222,18 @@ describe_client() {
                 SSH_AUTH_SOCK=*) agent="${entry#*=}" ;;
                 WLR_FWD_GPG_SOCK=*) gpg="${entry#*=}" ;;
                 WLR_FWD_KIND=*) forced="${entry#*=}" ;;
+                WLR_FWD_IDENTITIES=*) list="${entry#*=}" ;;
             esac
         done <"$source" 2>/dev/null || true
     fi
-    describe_values "$connection" "$agent" "$gpg" "$forced"
+    describe_values "$connection" "$agent" "$gpg" "$forced" "$list"
 }
 
 write_registration() {
     local file="$1" name
     {
-        for name in SSH_CONNECTION SSH_CLIENT SSH_TTY SSH_AUTH_SOCK WLR_FWD_GPG_SOCK WLR_FWD_KIND; do
+        for name in SSH_CONNECTION SSH_CLIENT SSH_TTY SSH_AUTH_SOCK WLR_FWD_GPG_SOCK WLR_FWD_KIND \
+            WLR_FWD_IDENTITIES; do
             if [ -n "${!name:-}" ]; then
                 printf '%s=%s\0' "$name" "${!name}"
             fi
@@ -211,6 +256,59 @@ set_tmux() {
     fi
 }
 
+# Print the keys of the local order that have a .pub file, without .pub.
+local_identities() {
+    local key
+    [ -f "$order_file" ] || return 0
+    while IFS= read -r key || [ -n "$key" ]; do
+        case "$key" in
+            '' | '#'*) continue ;;
+        esac
+        [ -f "$key.pub" ] && printf '%s\n' "$key"
+    done <"$order_file"
+}
+
+# Point the identity slots at the keys of the client that describe_values found. For a remote
+# client, a slot has only the public key, so that ssh and ssh-keygen can use the key only through
+# the forwarded agent.
+apply_identities() {
+    local slot private public key
+    local -a local_keys=() remote_keys=()
+    # Not mapfile: on macOS, the remote command of sshx runs this script with bash 3.2.
+    while IFS= read -r key; do
+        local_keys+=("$key")
+    done < <(local_identities)
+    if [ ${#local_keys[@]} -gt "$identity_slots" ]; then
+        echo "wlr-fwd: $order_file has more than $identity_slots keys; using the first $identity_slots" >&2
+    fi
+    if [ "$kind" = remote ] && [ -n "$identities" ]; then
+        while IFS= read -r key; do
+            remote_keys+=("$key")
+        done <<<"$identities"
+    fi
+    for ((slot = 1; slot <= identity_slots; slot++)); do
+        private="$dir/identity-$slot"
+        public="$private.pub"
+        # Remove the private key first, so that the two files never belong to different keys.
+        rm -f "$private"
+        if [ ${#remote_keys[@]} -gt 0 ]; then
+            if [ "$slot" -le ${#remote_keys[@]} ]; then
+                printf '%s\n' "${remote_keys[slot - 1]}" >"$public.tmp.$$"
+                mv -f "$public.tmp.$$" "$public"
+            else
+                rm -f "$public"
+            fi
+        elif [ "$slot" -le ${#local_keys[@]} ]; then
+            point "$public" "${local_keys[slot - 1]}.pub"
+            if [ "$kind" = local ] && [ -f "${local_keys[slot - 1]}" ]; then
+                point "$private" "${local_keys[slot - 1]}"
+            fi
+        else
+            rm -f "$public"
+        fi
+    done
+}
+
 apply() {
     local gpg_host local_target
     point "$dir/ssh-agent.sock" "$ssh_target"
@@ -227,6 +325,21 @@ apply() {
     done
     printf '%s\n' "$kind" >"$dir/kind.tmp.$$"
     mv -f "$dir/kind.tmp.$$" "$dir/kind"
+    apply_identities
+}
+
+# Set the identity slots again for the selected client, for example after the local order
+# changed.
+refresh_identities() {
+    local best=''
+    lock
+    read -r best _ <"$dir/selected" 2>/dev/null || true
+    if [ -n "$best" ] && [ "$best" != none ]; then
+        describe_client "$best"
+    else
+        describe_values "" "" "" ""
+    fi
+    apply_identities
 }
 
 link_gnupg_fwd() {
@@ -254,10 +367,7 @@ cmd_select() {
         esac
     done
     ensure_dir
-    if command -v flock >/dev/null 2>&1; then
-        exec 9>"$dir/lock"
-        flock 9
-    fi
+    lock
     if [ -n "$gone" ]; then
         rm -f "$dir/clients/$gone.env" "$dir/sessions/$gone.env"
     fi
@@ -321,7 +431,8 @@ caller_is_plain_ssh() {
 
 cmd_kind() {
     if caller_is_plain_ssh; then
-        describe_values "$caller_connection" "${SSH_AUTH_SOCK:-}" "${WLR_FWD_GPG_SOCK:-}" "${WLR_FWD_KIND:-}"
+        describe_values "$caller_connection" "${SSH_AUTH_SOCK:-}" "${WLR_FWD_GPG_SOCK:-}" \
+            "${WLR_FWD_KIND:-}"
         printf '%s\n' "$kind"
     elif [ -f "$dir/kind" ]; then
         cat "$dir/kind"
@@ -384,12 +495,14 @@ cmd_tmux_setup() {
     fi
     set_tmux "$socket"
     [ ${#tmux_cmd[@]} -gt 0 ] || return 0
+    link_ssh_dir
     "${tmux_cmd[@]}" set-environment -g SSH_AUTH_SOCK "$dir/ssh-agent.sock"
     "${tmux_cmd[@]}" set-environment -g SSH_SK_HELPER "$script_dir/wlr-sk-helper"
     if [ -d "$HOME/.gnupg-fwd" ]; then
         "${tmux_cmd[@]}" set-environment -g PASSWORD_STORE_GPG_OPTS "--homedir $HOME/.gnupg-fwd"
     fi
-    for name in SSH_CONNECTION SSH_CLIENT SSH_TTY SSH_AGENT_PID WLR_FWD_GPG_SOCK WLR_FWD_KIND GIT_CONFIG_COUNT; do
+    for name in SSH_CONNECTION SSH_CLIENT SSH_TTY SSH_AGENT_PID WLR_FWD_GPG_SOCK WLR_FWD_KIND \
+        WLR_FWD_IDENTITIES GIT_CONFIG_COUNT; do
         "${tmux_cmd[@]}" set-environment -g -u "$name" 2>/dev/null || true
     done
     # A tmux session that has its own copy of a variable hides the global value, so remove the
@@ -415,8 +528,11 @@ case "$command" in
         ;;
     ensure)
         ensure_dir
+        link_ssh_dir
         if [ ! -L "$dir/ssh-agent.sock" ] || [ ! -L "$dir/ssh-agent-fwd.sock" ] || [ ! -L "$dir/gpg-agent.sock" ]; then
             cmd_select
+        else
+            refresh_identities
         fi
         link_gnupg_fwd
         ;;
@@ -429,6 +545,7 @@ case "$command" in
         ;;
     session-start)
         ensure_dir
+        link_ssh_dir
         write_registration "$dir/sessions/$1.env"
         cmd_select --pid "$1"
         link_gnupg_fwd

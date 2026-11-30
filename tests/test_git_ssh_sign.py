@@ -39,6 +39,9 @@ def clean_confirmation_environment(
     # Keep wlr-fwd and wlr-ssh-add away from the agents and links of this machine.
     monkeypatch.setenv("WLR_FWD_DIR", str(tmp_path / "wlr-fwd"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
+    # The signer runs wlr-fwd ensure, which links ~/.ssh/wlr-fwd.
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
 
 
 @pytest.fixture
