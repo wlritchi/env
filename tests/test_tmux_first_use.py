@@ -233,3 +233,23 @@ def test_old_server_does_not_restore_at_source_file(env: dict[str, str]) -> None
     wait_for(lambda: tmux("show-options", "-gqv", "@wlr-ready") == "1")
     assert restores(env) == 0
     assert sessions() == {"live"}
+
+
+def test_window_gets_the_global_path_not_the_callers(
+    tmp_path: Path, env: dict[str, str]
+) -> None:
+    tmux_dir = str(Path(shutil.which("tmux") or "/usr/bin/tmux").parent)
+    out = tmp_path / "pane-path"
+    run(
+        TMUX_BIN / "wlr-tmux-window",
+        "-s",
+        "agent",
+        "path-check",
+        "--",
+        "sh",
+        "-c",
+        f'echo "$PATH" >{out}; exec sleep 300',
+        extra={"PATH": f"{tmux_dir}:/usr/bin:/bin"},
+    )
+    wait_for(out.exists)
+    assert str(REPO / "bin/tmux") in out.read_text().strip().split(":")

@@ -46,4 +46,10 @@ if [ -n "$session_name" ]; then
     wlr_tmux_wait_ready "$tmux_bin" || echo "wlr-tmux-attach: tmux did not finish restoring" >&2
 fi
 
-exec "${wlr_tmux_clean_env[@]}" "$tmux_bin" new-session "$@" "${after[@]}"
+# A pane gets the PATH of the client that makes it, so pass on the global one of a running server.
+path_args=()
+if global_path=$(wlr_tmux_global_path "$tmux_bin"); then
+    path_args=(PATH="$global_path")
+fi
+
+exec "${wlr_tmux_clean_env[@]}" "${path_args[@]}" "$tmux_bin" new-session "$@" "${after[@]}"

@@ -115,6 +115,10 @@ the restore, and then:
 
 It prints the target (`SESSION:NAME`).
 
+tmux gives a new pane the `PATH` of the client that makes it, not the `PATH` of the global
+environment. `wlr-tmux-window` can run with the short `PATH` of a unit, so it, and
+`wlr-tmux-attach`, pass the global `PATH` to the panes that they make.
+
 A resume service uses `wlr-tmux-window -s SESSION NAME -- COMMAND` in place of its own server. On
 a tty it attaches with `wlr-tmux-attach -A -s SESSION`. In niri, the terminal restore shows that
 session like any other detached session.

@@ -16,6 +16,7 @@
 #                             start a server with the detached session PLACEHOLDER
 #   wlr_tmux_wait_ready TMUX [TIMEOUT]
 #                             wait until the server has restored the saved sessions
+#   wlr_tmux_global_path TMUX print the PATH of the global environment
 
 wlr_find_tmux() {
     local candidate
@@ -113,4 +114,13 @@ wlr_tmux_wait_ready() {
         [ $((SECONDS - start)) -lt "$timeout" ] || return 1
         sleep 0.2
     done
+}
+
+# tmux gives a new pane the PATH of the client that makes it, not the PATH of the global
+# environment. Prints the global PATH, for a client that makes panes to pass on.
+wlr_tmux_global_path() {
+    local line
+    line=$("$1" show-environment -g PATH 2>/dev/null) || return 1
+    [[ $line == PATH=* ]] || return 1
+    printf '%s\n' "${line#PATH=}"
 }
