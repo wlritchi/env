@@ -496,8 +496,10 @@ def _setup() -> None:
         graphical session does not get WAYLAND_DISPLAY and the others otherwise.
         See docs/specs/2026-11-29-tmux-first-use-design.md.
         """
+        # xonsh makes each variable whose name ends in PATH a list, so read the string from
+        # os.environ.
         env_cmd = (
-            Path(XSH.env.get('WLR_ENV_PATH', Path.home() / '.wlrenv'))
+            Path(os.environ.get('WLR_ENV_PATH') or Path.home() / '.wlrenv')
             / 'bin/tmux/wlr-tmux-env'
         )
         try:
