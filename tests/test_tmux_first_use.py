@@ -103,12 +103,20 @@ def sessions() -> set[str]:
 
 
 def window_pane(target: str) -> tuple[str, str]:
-    """Return the PID and current command of the first pane of a window."""
-    first = tmux(
-        "list-panes", "-t", target, "-F", "#{pane_pid}\t#{pane_current_command}"
-    )
-    pid, command = first.splitlines()[0].split("\t")
-    return pid, command
+    """Return the PID and process name of the first pane of a window.
+
+    The name comes from argv[0]. On macOS, pane_current_command comes from p_comm, which is
+    "coreutils" for the Nix multicall sleep.
+    """
+    pid = tmux("list-panes", "-t", target, "-F", "#{pane_pid}").splitlines()[0]
+    # ps fails if the pane process exits between the two commands. The name is then empty.
+    args = subprocess.run(  # noqa: S603
+        ["ps", "-o", "args=", "-p", pid],  # noqa: S607
+        check=False,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    return pid, Path(args[0]).name if args else ""
 
 
 def restores(env: dict[str, str]) -> int:
