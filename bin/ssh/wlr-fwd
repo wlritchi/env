@@ -43,11 +43,12 @@ state_dir() {
         printf '%s\n' "$WLR_FWD_DIR"
     elif [ -n "${XDG_RUNTIME_DIR:-}" ]; then
         printf '%s\n' "$XDG_RUNTIME_DIR/wlr-fwd"
-    elif [ "$(uname)" = Darwin ]; then
+    elif [ "$(uname)" = Darwin ] && [ -n "${TMPDIR:-}" ]; then
         # TMPDIR is private to the user on macOS.
-        printf '%s\n' "${TMPDIR:-/tmp}/wlr-fwd"
+        printf '%s\n' "$TMPDIR/wlr-fwd"
     else
-        printf '%s\n' "/tmp/wlr-fwd-$(id -u)"
+        # Not a predictable name in /tmp, where another user could make it first.
+        printf '%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/wlr-fwd"
     fi
 }
 
@@ -57,14 +58,20 @@ none="$dir/no-agent"
 order_file="${XDG_CONFIG_HOME:-$HOME/.config}/wlrenv/ssh-identities"
 identity_slots=4
 
-ensure_dir() {
-    mkdir -p "$dir"
-    chmod 700 "$dir"
-    mkdir -p "$dir/clients" "$dir/sessions" "$dir/gpg-fwd"
-    if [ -L "$dir" ] || [ ! -O "$dir" ]; then
+# Every command reads or writes links in this directory, so check it before any use.
+check_dir() {
+    if [ -L "$dir" ] || { [ -e "$dir" ] && { [ ! -d "$dir" ] || [ ! -O "$dir" ]; }; }; then
         echo "wlr-fwd: $dir is not a directory that this user owns" >&2
         exit 1
     fi
+}
+check_dir
+
+ensure_dir() {
+    mkdir -p "$dir"
+    check_dir
+    chmod 700 "$dir"
+    mkdir -p "$dir/clients" "$dir/sessions" "$dir/gpg-fwd"
 }
 
 lock() {

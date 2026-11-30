@@ -18,7 +18,7 @@
 
 A pane keeps the environment that it started with, and a tmux server keeps the environment of
 the process that started it. So programs never get "which agent" from the environment. They use
-fixed paths in the state directory `$XDG_RUNTIME_DIR/wlr-fwd` (on macOS, `$TMPDIR/wlr-fwd`). `wlr-fwd` points these links at the
+fixed paths in the state directory `$XDG_RUNTIME_DIR/wlr-fwd` (on macOS, `$TMPDIR/wlr-fwd`; without either, `~/.cache/wlr-fwd`). `wlr-fwd` points these links at the
 agents of the selected client:
 
 | Link | Local client | Remote client (ssh) | mosh client |

@@ -610,5 +610,21 @@ def test_tmux_hooks_follow_attached_clients(
         subprocess.run([tmux, "kill-server"], check=False)  # noqa: S603
 
 
+def test_refuses_state_directory_of_another_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    link = tmp_path / "state"
+    link.symlink_to(target)
+    monkeypatch.setenv("WLR_FWD_DIR", str(link))
+    monkeypatch.setenv("TMUX", "x")
+    result = subprocess.run(  # noqa: S603
+        [str(FWD), "kind"], capture_output=True, text=True
+    )
+    assert result.returncode == 1
+    assert "not a directory that this user owns" in result.stderr
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))
