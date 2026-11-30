@@ -18,6 +18,7 @@ in
 {
   imports = [
     ./hyperspace-launcher.nix
+    ./hyperspace-server.nix
     ./librewolf.nix
     ./ssh-identities.nix
     ./subspace-server.nix

@@ -23,6 +23,13 @@
       url = "github:wlritchi/krew2nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # A server release tag (X.Y.Z; the client and protocol tags have
+    # prefixes): `nix flake update` alone keeps the tag, so wlr-update-locks
+    # moves it to the newest release first.
+    hyperspace = {
+      url = "github:wlritchi/hyperspace/0.17.3";
+      flake = false;
+    };
     nix-darwin = {
       url = "github:nix-darwin/nix-darwin/nix-darwin-26.05";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -44,6 +51,7 @@
       homebrew-cask,
       homebrew-core,
       home-manager,
+      hyperspace,
       krew2nix,
       nixpkgs,
       nix-darwin,
@@ -127,6 +135,7 @@
             inherit
               ccpatch
               hostname
+              hyperspace
               username
               krew2nix
               subspace

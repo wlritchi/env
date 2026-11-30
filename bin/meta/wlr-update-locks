@@ -11,6 +11,7 @@ cd "$WLR_ENV_PATH"
 # Flake inputs pinned to a release tag (github:OWNER/REPO/X.Y.Z). `nix flake
 # update` keeps a tag ref as it is, so move each one to the newest X.Y.Z tag.
 release_tag_inputs=(
+    wlritchi/hyperspace
     wlritchi/subspace
 )
 

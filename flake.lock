@@ -126,6 +126,23 @@
         "type": "github"
       }
     },
+    "hyperspace": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796031652,
+        "narHash": "sha256-E9PEcm30XksmC5YkjJ2WP6va+BFDwAfjeHCpbjImBQ0=",
+        "owner": "wlritchi",
+        "repo": "hyperspace",
+        "rev": "feea6ee4a9d6aecce208fe47a64adb7b98fe137c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "wlritchi",
+        "ref": "0.17.3",
+        "repo": "hyperspace",
+        "type": "github"
+      }
+    },
     "krew-index": {
       "flake": false,
       "locked": {
@@ -240,6 +257,7 @@
         "home-manager": "home-manager",
         "homebrew-cask": "homebrew-cask",
         "homebrew-core": "homebrew-core",
+        "hyperspace": "hyperspace",
         "krew2nix": "krew2nix",
         "nix-darwin": "nix-darwin",
         "nix-homebrew": "nix-homebrew",
