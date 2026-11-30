@@ -253,7 +253,7 @@ def default_resurrect_dir() -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or '').partition('\n')[0])
     parser.add_argument('--resurrect-dir', type=Path, default=None)
     parser.add_argument('--dry-run', action='store_true', help='report only')
     args = parser.parse_args(argv)

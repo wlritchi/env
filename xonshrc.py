@@ -434,16 +434,17 @@ def _setup() -> None:
                 )
             except (OSError, subprocess.SubprocessError):
                 return
-            if result.returncode != 0:
+            env = XSH.env
+            if result.returncode != 0 or env is None:
                 return
             for line in result.stdout.splitlines():
                 if line.startswith('-'):
                     if line[1:] in host_vars:
-                        XSH.env.pop(line[1:], None)
+                        env.pop(line[1:], None)
                     continue
                 name, _, value = line.partition('=')
-                if name in host_vars and XSH.env.get(name) != value:
-                    XSH.env[name] = value
+                if name in host_vars and env.get(name) != value:
+                    env[name] = value
 
     prepare_aliases()
     prepare_packages()
