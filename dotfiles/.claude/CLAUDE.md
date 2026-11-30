@@ -62,3 +62,21 @@ In addition to the house-style examples, these are also save-worthy:
 
 - Which physical thing connects to which (e.g. USB topology, UART pairings, cable maps)
 - Patches to vendored third-party code that must survive across upstream pulls
+
+# Follow-up sessions
+
+I read my list of open Hyperspace sessions as my task backlog. The Hyperspace plugin gives the
+general rules (one session per unit of work, follow-up briefs, when to mark a session done). These
+are my additions:
+
+- Follow-up sessions replace dashboard items for work that can be its own session. Use the
+  dashboard only for what this session needs from me while it keeps working on its own task (a
+  login, a physical action, a decision that blocks one part of the work).
+- Ask me questions with AskUserQuestion, not as plain text at the end of a turn, except while the
+  session waits for an event (see the Hyperspace session-status skill).
+- In a repository where work goes through PRs: when the session has a PR and work remains, start
+  the follow-ups at that point (see the Hyperspace followups skill). The session then waits for the
+  PR, with `hyperspace status waiting`; it does not ask me questions while it waits. If it needs my
+  input, it starts a follow-up session that continues development and asks.
+- In my private, single-user repositories, the unit of work ends when the work is merged into main
+  (and pushed, if the repository has a remote).
