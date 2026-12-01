@@ -2,10 +2,6 @@ return {
   {
     "neovim/nvim-lspconfig",
     event = { "BufReadPre", "BufNewFile" },
-    dependencies = {
-      "mason.nvim",
-      "mason-lspconfig.nvim",
-    },
     config = function()
       -- Show diagnostic float on cursor hold
       vim.o.updatetime = 300
@@ -40,41 +36,16 @@ return {
         end,
       })
 
-      -- Configure specific language servers
+      -- The servers come from Nix (machines/common.nix), the rustup
+      -- rust-analyzer component, or the project environment (ty). Neovim
+      -- starts the first binary in PATH.
       vim.lsp.config("lua_ls", {})
       vim.lsp.config("pyright", {})
       vim.lsp.config("ts_ls", {})
       vim.lsp.config("rust_analyzer", {})
       vim.lsp.config("gopls", {})
-
-      -- ty: Astral's fast Python type checker (not in Mason, installed via uv/pip)
       vim.lsp.config("ty", {})
-      vim.lsp.enable("ty")
-    end,
-  },
-
-  {
-    "williamboman/mason.nvim",
-    cmd = "Mason",
-    config = function()
-      require("mason").setup()
-    end,
-  },
-
-  {
-    "williamboman/mason-lspconfig.nvim",
-    dependencies = { "mason.nvim" },
-    config = function()
-      require("mason-lspconfig").setup({
-        ensure_installed = {
-          "lua_ls",
-          "pyright",
-          "ts_ls",
-          "rust_analyzer",
-          "gopls",
-        },
-        automatic_installation = true,
-      })
+      vim.lsp.enable({ "lua_ls", "pyright", "ts_ls", "rust_analyzer", "gopls", "ty" })
     end,
   },
 }

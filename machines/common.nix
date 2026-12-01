@@ -57,7 +57,6 @@ in
         git-sync
         gnupg
         go
-        gopls
         jq
         k9s
         moreutils
@@ -78,6 +77,16 @@ in
         yq-go
         zellij
         zoxide
+      ])
+      # Language servers for Neovim. Neovim starts the first one in PATH, so a
+      # project environment (a devShell or a venv) can give its own version.
+      # rust-analyzer is the rustup component (see hooks/post-upgrade), so
+      # that it follows the toolchain of each project.
+      ++ (with pkgs; [
+        gopls
+        lua-language-server
+        pyright
+        typescript-language-server
       ])
       ++ [
         (krew2nix.packages.${pkgs.stdenv.hostPlatform.system}.kubectl.withKrewPlugins (

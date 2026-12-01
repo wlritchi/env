@@ -39,10 +39,20 @@ fi
 # Rebuild Nix environment (includes niri-spacer and other Rust utilities)
 "$WLR_ENV_PATH/bin/meta/wlr-nix-rebuild"
 
+# Neovim uses the rust-analyzer component of the rustup toolchain. Name the
+# toolchain, because a rust-toolchain.toml in the current directory changes
+# the active toolchain.
+if command -v rustup >/dev/null 2>&1 \
+    && default_toolchain="$(rustup default 2>/dev/null)"; then
+    rustup component add --toolchain "${default_toolchain%% *}" rust-analyzer \
+        || wlr-warn "Could not add rust-analyzer to the default rustup toolchain."
+fi
+
 # Keep the store paths that rustup toolchains use safe from the garbage
 # collector. Run it after wlr-nix-rebuild, so that a wrapper repair uses the
-# new rustup. A broken toolchain needs a reinstall by hand; do not stop the
-# upgrade for it.
+# new rustup, and after the component install, so that the new component's
+# store paths get roots. A broken toolchain needs a reinstall by hand; do not
+# stop the upgrade for it.
 "$WLR_ENV_PATH/bin/meta/wlr-rustup-gcroots" \
     || wlr-warn "A rustup toolchain needs a reinstall; see the messages above."
 
