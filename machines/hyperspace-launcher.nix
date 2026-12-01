@@ -36,9 +36,6 @@ let
       pkgs.writeText "hyperspace-launcher-claude-args.json" (builtins.toJSON cfg.claudeArgs)
     );
   }
-  // lib.optionalAttrs (cfg.maxSessions != null) {
-    HYPERSPACE_LAUNCHER_MAX_SESSIONS = toString cfg.maxSessions;
-  }
   // lib.optionalAttrs (cfg.environmentFile != null) {
     WLR_HYPERSPACE_ENV_FILE = cfg.environmentFile;
   }
@@ -75,17 +72,6 @@ in
         subspace messages only if the subspace channel loads. The launcher
         refuses some options, and the last option must not take a list of
         values (see docs/runners.md in the hyperspace repository).
-      '';
-    };
-
-    maxSessions = lib.mkOption {
-      type = lib.types.nullOr lib.types.ints.positive;
-      default = 25;
-      description = ''
-        Maximum number of Claude Code processes that the launcher runs
-        (HYPERSPACE_LAUNCHER_MAX_SESSIONS). More resumes wait until a
-        process stops. It replaces launcher_max_sessions in config.toml;
-        null uses config.toml, or the client default of 10.
       '';
     };
 
