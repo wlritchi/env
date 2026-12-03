@@ -24,6 +24,9 @@ jq -r --argjson max "$max_note_length" '
         | .[0] * 16 + .[1] | tostring] | join(";")) + "m";
     def reset: "\u001b[0m";
     def truncate: if length > $max then .[:$max - 1] + "…" else . end;
+    # Agents write the fields, so remove control characters: only the escape
+    # sequences of this filter go to the terminal.
+    def clean: tostring | gsub("[\u0000-\u001f\u007f-\u009f]"; "");
 
     .status // empty
     | (.status) as $status
@@ -33,7 +36,7 @@ jq -r --argjson max "$max_note_length" '
         ready: (if .reason == "asked" then "F5A97F" else "A6DA95" end),
         done: "939AB7"
       }[$status] as $color
-    | ([$status, .reason, .wake] | map(select(. != null)) | join(":")) as $label
+    | ([$status, .reason, .wake] | map(select(. != null) | clean) | join(":")) as $label
     | rgb($color // "CAD3F5") + $label
-        + (if .note then " " + (.note | truncate) else "" end) + reset
+        + (if .note then " " + (.note | clean | truncate) else "" end) + reset
 ' <<<"$status_json"
