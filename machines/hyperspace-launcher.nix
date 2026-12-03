@@ -94,10 +94,12 @@ in
       description = ''
         File that bash sources with `set -a` before the launcher starts.
         Because bash runs it, lines can use command substitution. The
-        sessions that the launcher resumes get this environment. For values
-        that only the resumes need, such as SUBSPACE_TOKEN, prefer
-        launcher_env and launcher_secret_env in config.toml (client 0.7.0
-        and later), which keep the secrets in the keyring.
+        launcher reads it only when it starts, so restart the service after
+        a change. `claude --bg` gives a background job only a fixed list of
+        variables (see "The environment of a resume" in
+        docs/specs/2026-10-12-hyperspace.md in the hyperspace repository). A
+        patched Claude Code can extend that list. A plugin that needs another
+        value must read it from its own configuration.
       '';
     };
   };

@@ -2,8 +2,9 @@
 # service. machines/hyperspace-launcher.nix wraps this file with
 # writeShellApplication, which adds the shebang and `set -euo pipefail`.
 #
-# The sessions that the launcher resumes get this environment through
-# `claude --bg`.
+# The sessions that the launcher resumes get only some variables of this
+# environment through `claude --bg` (see environmentFile in
+# machines/hyperspace-launcher.nix).
 #
 # Environment:
 #   WLR_HYPERSPACE
