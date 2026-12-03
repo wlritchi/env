@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Print the Hyperspace status of a Claude Code session, for a ccstatusline
+# custom-command widget (with preserveColors on). Reads the status line JSON
+# on stdin for the session id. Prints nothing if Hyperspace does not know the
+# session or cannot be reached.
+#
+# Dependencies: hyperspace, jq
+
+# The Hyperspace launcher's sessions do not get the login shell's PATH.
+PATH="$PATH:$HOME/.nix-profile/bin:$HOME/.local/bin"
+
+max_note_length=40
+
+session_id="$(jq -r '.session_id // empty')"
+[ -n "$session_id" ] || exit 0
+
+status_json="$(hyperspace status --session "$session_id" --json 2>/dev/null)" || exit 0
+
+jq -r --argjson max "$max_note_length" '
+    def rgb($hex): "\u001b[38;2;" + ([$hex | range(0; 6; 2) as $i | .[$i:$i + 2] | explode
+        | map(if . >= 97 then . - 87 elif . >= 65 then . - 55 else . - 48 end)
+        | .[0] * 16 + .[1] | tostring] | join(";")) + "m";
+    def reset: "\u001b[0m";
+    def truncate: if length > $max then .[:$max - 1] + "…" else . end;
+
+    .status // empty
+    | (.status) as $status
+    | {
+        working: "8AADF4",
+        waiting: "EED49F",
+        ready: (if .reason == "asked" then "F5A97F" else "A6DA95" end),
+        done: "939AB7"
+      }[$status] as $color
+    | ([$status, .reason, .wake] | map(select(. != null)) | join(":")) as $label
+    | rgb($color // "CAD3F5") + $label
+        + (if .note then " " + (.note | truncate) else "" end) + reset
+' <<<"$status_json"

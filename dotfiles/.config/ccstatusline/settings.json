@@ -19,6 +19,18 @@
       },
       {
         "character": " ",
+        "id": "e8242211-858d-441e-a8b4-e0c6a4d9dccb",
+        "type": "separator"
+      },
+      {
+        "commandPath": "\"${WLR_ENV_PATH:-$HOME/.wlrenv}/bin/util/wlr-ccstatusline-hyperspace\"",
+        "id": "fee63fbc-dfcb-469e-8265-22d5688fb427",
+        "preserveColors": true,
+        "timeout": 3000,
+        "type": "custom-command"
+      },
+      {
+        "character": " ",
         "id": "d3cfd2e0-db05-475d-9a72-e4d51961fa04",
         "type": "separator"
       },
