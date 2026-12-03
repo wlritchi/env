@@ -11,7 +11,10 @@ reference for patched files, the committed base for unpatched ones). It
 also catches live files that a program replaced with a regular file,
 detaching them from the symlink. Before the comparison, it runs the repo's
 pre-commit hooks on the live content so that tools which reformat their
-config files do not show formatting noise as drift.
+config files do not show formatting noise as drift. The hooks only see files
+in the repo, so the tracked base file holds the live content during the run.
+A journal under $XDG_STATE_HOME/wlrenv/reconcile-borrow keeps the original,
+and the next run restores it if a run stops before it can.
 
 For each drifted file, the user walks through the hunks, much like
 `git add -p`: revert a hunk, leave it in place, or accept it. Accepted
@@ -26,15 +29,20 @@ for commit.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
+import fcntl
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+import time
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import FrameType
 
 CONTEXT = 3
 DIMS = ('global', 'uname', 'host')
@@ -387,6 +395,115 @@ def hook_runner(repo: Repo) -> list[str] | None:
     return None
 
 
+def borrow_dir() -> Path:
+    state = os.environ.get('XDG_STATE_HOME') or str(Path.home() / '.local/state')
+    return Path(state) / 'wlrenv' / 'reconcile-borrow'
+
+
+def write_synced(path: Path, data: bytes) -> None:
+    with path.open('wb') as file:
+        file.write(data)
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def sync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def borrowed(target: Path, content: bytes) -> Generator[None]:
+    """Put content at target for the duration, then restore the original.
+
+    The original goes to the journal before target changes, and the journal
+    is removed only after the restore is on disk. If the process stops
+    between the two, for example from SIGKILL or a power loss, the next run
+    restores the original (see recover_borrow).
+    """
+    journal = borrow_dir()
+    journal.mkdir(parents=True, exist_ok=True)
+    saved = target.read_bytes()
+    stat = target.stat()
+    pending = journal / 'active.new'
+    active = journal / 'active'
+    shutil.rmtree(pending, ignore_errors=True)
+    pending.mkdir()
+    write_synced(pending / 'target', os.fsencode(target))
+    write_synced(pending / 'content', saved)
+    write_synced(pending / 'times', f'{stat.st_atime_ns} {stat.st_mtime_ns}'.encode())
+    sync_dir(pending)
+    pending.rename(active)
+    sync_dir(journal)
+    try:
+        target.write_bytes(content)
+        yield
+    finally:
+        write_synced(target, saved)
+        os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        shutil.rmtree(active)
+
+
+def recover_borrow() -> None:
+    """Restore a file that a stopped run left with borrowed content."""
+    journal = borrow_dir()
+    # A journal that was not complete: the run stopped before target changed.
+    shutil.rmtree(journal / 'active.new', ignore_errors=True)
+    active = journal / 'active'
+    if not active.is_dir():
+        return
+    target = Path(os.fsdecode((active / 'target').read_bytes()))
+    saved = (active / 'content').read_bytes()
+    atime, mtime = (int(n) for n in (active / 'times').read_text().split())
+    current = target.read_bytes() if target.is_file() else None
+    if current != saved:
+        message = f'{target}: restored after an interrupted run'
+        if current is not None:
+            # Usually the borrowed content, but keep it in case it has later edits.
+            displaced = (
+                journal / f'displaced-{time.strftime("%Y%m%d-%H%M%S")}-{target.name}'
+            )
+            displaced.write_bytes(current)
+            message += f'; the content it replaced is in {displaced}'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_synced(target, saved)
+        os.utime(target, ns=(atime, mtime))
+        say_warn(message)
+    shutil.rmtree(active)
+
+
+def run_hooks(repo: Repo, runner: Sequence[str], rel: Path, skip: str) -> None:
+    """Run the hooks on one file, and stop all of them if this is interrupted.
+
+    The hooks get no stdin and no controlling terminal, so a hook that asks a
+    question cannot hang behind the hidden output. In their own session they
+    also get no SIGINT or SIGHUP from the terminal, so on an interruption the
+    whole process group is killed: a formatter that continued could write to
+    the file after it is restored.
+    """
+    with subprocess.Popen(  # noqa: S603
+        [*runner, 'run', '--files', str(rel)],
+        cwd=repo.root,
+        env={**os.environ, 'SKIP': skip},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as proc:
+        try:
+            proc.wait(timeout=300)
+        except BaseException as error:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise ReconcileError(f'{rel}: pre-commit hooks timed out') from None
+            raise
+
+
 def normalize(repo: Repo, target: Path, content: bytes, in_place: bool) -> bytes:
     """Run the repo's pre-commit hooks on content as if it were at target.
 
@@ -395,9 +512,7 @@ def normalize(repo: Repo, target: Path, content: bytes, in_place: bool) -> bytes
     the live file itself (in_place), its content is simply reformatted.
 
     verify-patches is skipped: the base file temporarily holds rendered
-    content, so the patches would apply twice. The hooks get no stdin and no
-    controlling terminal, so a hook that asks a question cannot hang behind
-    the hidden output.
+    content, so the patches would apply twice.
     """
     runner = hook_runner(repo)
     if runner is None:
@@ -412,27 +527,12 @@ def normalize(repo: Repo, target: Path, content: bytes, in_place: bool) -> bytes
     ):
         return content
     skip = ','.join(filter(None, [os.environ.get('SKIP'), 'verify-patches']))
-    saved = None if in_place else target.read_bytes()
-    stat = target.stat()
-    try:
-        if not in_place:
-            target.write_bytes(content)
-        subprocess.run(  # noqa: S603
-            [*runner, 'run', '--files', str(rel)],
-            cwd=repo.root,
-            env={**os.environ, 'SKIP': skip},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-            timeout=300,
-            start_new_session=True,
-        )
+    if in_place:
+        run_hooks(repo, runner, rel, skip)
         return target.read_bytes()
-    finally:
-        if saved is not None:
-            target.write_bytes(saved)
-            os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    with borrowed(target, content):
+        run_hooks(repo, runner, rel, skip)
+        return target.read_bytes()
 
 
 @dataclass
@@ -807,6 +907,12 @@ def stage_and_commit(env: Env, outcomes: Sequence[Outcome]) -> None:
             print(result.stderr.decode(errors='replace'), file=sys.stderr, end='')
 
 
+def exit_on_signal(signum: int, _frame: FrameType | None) -> None:
+    # The default action stops the process without cleanup, so a borrowed
+    # base file would keep the live content. The exception unwinds instead.
+    raise SystemExit(128 + signum)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog='wlr-reconcile-dotfiles',
@@ -830,6 +936,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    for signum in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(signum, exit_on_signal)
+    journal = borrow_dir()
+    journal.mkdir(parents=True, exist_ok=True)
+    with (journal / 'lock').open('wb') as lock:
+        # Only one run at a time: recovery must not touch another run's borrow.
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            say_err('another wlr-reconcile-dotfiles run is in progress')
+            return 2
+        recover_borrow()
+        return run(args)
+
+
+def run(args: argparse.Namespace) -> int:
     try:
         env, resolutions = resolve(detect_env(), args.paths)
     except ReconcileError as error:

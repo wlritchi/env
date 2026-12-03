@@ -1,7 +1,10 @@
+import fcntl
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -367,6 +370,94 @@ def test_normalization_skips_verify_patches(world: World) -> None:
     result = world.reconcile('', '--check')
     assert result.returncode == 1, result.stderr
     assert log.read_text() == 'ty,verify-patches\n'
+
+
+def slow_runner(world: World) -> Path:
+    """Install a hook runner that records its pid and then waits to be stopped.
+
+    A child in the background writes to the file later, as a formatter that
+    outlived the run would.
+    """
+    (world.public / '.pre-commit-config.yaml').write_text('repos: []\n')
+    marker = world.public / 'runner.pid'
+    runner = world.public / '.venv/bin/prek'
+    runner.parent.mkdir(parents=True)
+    runner.write_text(
+        '#!/bin/bash\nf="${@: -1}"\n'
+        '(sleep 0.5; echo late >"$f") &\n'
+        f'echo $$ >{marker}\nwait\n'
+    )
+    runner.chmod(0o755)
+    return marker
+
+
+def start_borrow(world: World, marker: Path) -> tuple[subprocess.Popen[str], int]:
+    rendered = world.rendered('.testrc')
+    rendered.write_text(rendered.read_text() + 'm\n')
+    proc = subprocess.Popen(
+        [sys.executable, '-m', 'wlrenv.reconcile_dotfiles', '--check'],
+        env=world.env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + 10
+    while not marker.is_file() or not marker.read_text().strip():
+        assert time.monotonic() < deadline, 'hook runner did not start'
+        time.sleep(0.02)
+    return proc, int(marker.read_text())
+
+
+def test_hangup_during_hook_run_restores_base(world: World) -> None:
+    marker = slow_runner(world)
+    base = world.public / 'dotfiles/.testrc'
+    original = base.read_text()
+    proc, _ = start_borrow(world, marker)
+    assert base.read_text() != original
+    proc.send_signal(signal.SIGHUP)
+    proc.communicate(timeout=10)
+    assert proc.returncode == 128 + signal.SIGHUP
+    assert base.read_text() == original
+    # The hook's background child was stopped with the run.
+    time.sleep(0.7)
+    assert base.read_text() == original
+    assert (
+        world.git(world.public, 'status', '--porcelain', '--untracked-files=no') == ''
+    )
+    assert not (world.home / '.local/state/wlrenv/reconcile-borrow/active').exists()
+
+
+def test_next_run_restores_base_after_kill(world: World) -> None:
+    marker = slow_runner(world)
+    base = world.public / 'dotfiles/.testrc'
+    original = base.read_text()
+    proc, pgid = start_borrow(world, marker)
+    proc.kill()
+    proc.communicate(timeout=10)
+    os.killpg(pgid, signal.SIGKILL)
+    borrowed = base.read_text()
+    assert borrowed != original
+    (world.public / '.venv/bin/prek').write_text('#!/bin/bash\n')
+    result = world.reconcile('', '--check')
+    assert 'restored after an interrupted run' in result.stderr
+    assert base.read_text() == original
+    assert (
+        world.git(world.public, 'status', '--porcelain', '--untracked-files=no') == ''
+    )
+    journal = world.home / '.local/state/wlrenv/reconcile-borrow'
+    (displaced,) = journal.glob('displaced-*')
+    assert displaced.read_text() == borrowed
+
+
+def test_concurrent_run_is_refused(world: World) -> None:
+    journal = world.home / '.local/state/wlrenv/reconcile-borrow'
+    journal.mkdir(parents=True)
+    with (journal / 'lock').open('wb') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = world.reconcile('', '--check')
+    assert result.returncode == 2
+    assert 'in progress' in result.stderr
 
 
 # ---------------------------------------------------------------------------
