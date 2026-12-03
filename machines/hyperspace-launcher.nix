@@ -93,9 +93,11 @@ in
       example = lib.literalExpression ''"''${config.xdg.configHome}/hyperspace/launcher.env"'';
       description = ''
         File that bash sources with `set -a` before the launcher starts.
-        Because bash runs it, lines can use command substitution. The
-        launcher reads it only when it starts, so restart the service after
-        a change. `claude --bg` gives a background job only a fixed list of
+        Because bash runs it, lines can use command substitution. If the file
+        does not exist, the launcher logs a warning and starts without it; if
+        the file exists but cannot be read, the launcher does not start. The
+        launcher reads it only when it starts, so restart the service after a
+        change. `claude --bg` gives a background job only a fixed list of
         variables (see "The environment of a resume" in
         docs/specs/2026-10-12-hyperspace.md in the hyperspace repository). A
         patched Claude Code can extend that list. A plugin that needs another

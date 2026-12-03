@@ -14,7 +14,7 @@
 #       HYPERSPACE_LAUNCHER_CLAUDE_ARGS.
 #   WLR_HYPERSPACE_ENV_FILE
 #       Optional. Bash sources this file with `set -a` before the launcher
-#       starts.
+#       starts. If the file does not exist, the launcher starts without it.
 
 log() {
     printf 'hyperspace-launcher-start: %s\n' "$*" >&2
@@ -35,15 +35,21 @@ if [[ -n "${WLR_HYPERSPACE_CLAUDE_ARGS_FILE:-}" ]]; then
     export HYPERSPACE_LAUNCHER_CLAUDE_ARGS
 fi
 
+# A host can run the launcher before the file exists, so a missing file is
+# not an error. An unreadable file is an error: sessions must not start with
+# a partial environment.
 if [[ -n "${WLR_HYPERSPACE_ENV_FILE:-}" ]]; then
-    if [[ ! -r "$WLR_HYPERSPACE_ENV_FILE" ]]; then
+    if [[ ! -e "$WLR_HYPERSPACE_ENV_FILE" && ! -L "$WLR_HYPERSPACE_ENV_FILE" ]]; then
+        log "$WLR_HYPERSPACE_ENV_FILE does not exist; starting without it"
+    elif [[ ! -r "$WLR_HYPERSPACE_ENV_FILE" ]]; then
         log "cannot read $WLR_HYPERSPACE_ENV_FILE"
         exit 1
+    else
+        set -a
+        # shellcheck disable=SC1090
+        source "$WLR_HYPERSPACE_ENV_FILE"
+        set +a
     fi
-    set -a
-    # shellcheck disable=SC1090
-    source "$WLR_HYPERSPACE_ENV_FILE"
-    set +a
 fi
 
 if [[ ! -x "$WLR_HYPERSPACE" ]]; then
