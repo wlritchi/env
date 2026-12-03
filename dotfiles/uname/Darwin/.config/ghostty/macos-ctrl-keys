@@ -1,0 +1,76 @@
+# On macOS, the Moonlander firmware (github.com/wlritchi/qmk_firmware,
+# keymaps/wlr-dvorakish) sends most Ctrl chords as Cmd chords, so that GUI
+# shortcuts work. In the terminal, send the Ctrl input again. Each sequence is
+# the one that Ghostty itself sends for the Ctrl chord, except Ctrl-I, Ctrl-M
+# and Ctrl-[. For these, Ghostty sends CSI u sequences, and this file sends the
+# C0 bytes (tab, return, escape), which all programs understand.
+#
+# Not bound here:
+#   - Ctrl-C: the firmware sends Ctrl-C and then Cmd-C.
+#   - Ctrl-D: the firmware always sends Ctrl-D.
+#
+# The triggers use physical key codes (key_a, not a), because the firmware
+# sends US QWERTY key codes whatever the macOS layout is.
+
+# Letters
+keybind = cmd+key_a=text:\x01
+keybind = cmd+key_b=text:\x02
+keybind = cmd+key_d=text:\x04
+keybind = cmd+key_e=text:\x05
+keybind = cmd+key_f=text:\x06
+keybind = cmd+key_g=text:\x07
+keybind = cmd+key_h=text:\x08
+keybind = cmd+key_i=text:\x09
+keybind = cmd+key_j=text:\x0a
+keybind = cmd+key_k=text:\x0b
+keybind = cmd+key_l=text:\x0c
+keybind = cmd+key_m=text:\x0d
+keybind = cmd+key_n=text:\x0e
+keybind = cmd+key_o=text:\x0f
+keybind = cmd+key_p=text:\x10
+keybind = cmd+key_q=text:\x11
+keybind = cmd+key_r=text:\x12
+keybind = cmd+key_s=text:\x13
+keybind = cmd+key_t=text:\x14
+keybind = cmd+key_u=text:\x15
+keybind = cmd+key_v=text:\x16
+keybind = cmd+key_w=text:\x17
+keybind = cmd+key_x=text:\x18
+keybind = cmd+key_y=text:\x19
+keybind = cmd+key_z=text:\x1a
+
+# Punctuation
+keybind = cmd+bracket_left=text:\x1b
+keybind = cmd+backslash=text:\x1c
+keybind = cmd+bracket_right=text:\x1d
+keybind = cmd+slash=text:\x1f
+# Ctrl-_ (the firmware sends Shift+minus for _)
+keybind = cmd+shift+minus=text:\x1f
+
+# Arrows
+keybind = cmd+arrow_up=text:\x1b[1;5A
+keybind = cmd+arrow_down=text:\x1b[1;5B
+keybind = cmd+arrow_right=text:\x1b[1;5C
+keybind = cmd+arrow_left=text:\x1b[1;5D
+keybind = cmd+shift+arrow_up=text:\x1b[1;6A
+keybind = cmd+shift+arrow_down=text:\x1b[1;6B
+keybind = cmd+shift+arrow_right=text:\x1b[1;6C
+keybind = cmd+shift+arrow_left=text:\x1b[1;6D
+
+# Home, End, Page Up, Page Down
+keybind = cmd+home=text:\x1b[1;5H
+keybind = cmd+end=text:\x1b[1;5F
+keybind = cmd+page_up=text:\x1b[5;5~
+keybind = cmd+page_down=text:\x1b[6;5~
+keybind = cmd+shift+page_up=text:\x1b[5;6~
+keybind = cmd+shift+page_down=text:\x1b[6;6~
+
+# Editing keys
+keybind = cmd+delete=text:\x1b[3;5~
+keybind = cmd+backspace=text:\x08
+keybind = cmd+enter=text:\x1b[27;5;13~
+
+# Cmd-V no longer pastes, so use Ctrl-Shift-V and Ctrl-Shift-C (sent as
+# Cmd-Shift-V and Cmd-Shift-C), as in Linux terminals.
+keybind = cmd+shift+key_v=paste_from_clipboard
+keybind = cmd+shift+key_c=copy_to_clipboard
