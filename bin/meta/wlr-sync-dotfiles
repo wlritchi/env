@@ -254,11 +254,13 @@ render_file() {
         current="$base_file"
         for patchfile in "${patches[@]}"; do
             tmp="$(mktemp)"
-            if ! patch "$current" "$patchfile" -o "$tmp" >/dev/null 2>&1; then
+            # -f: never prompt. BSD patch reads answers from /dev/tty, so a
+            # prompt would hang behind the hidden output.
+            if ! patch -f "$current" "$patchfile" -o "$tmp" >/dev/null 2>&1; then
                 wlr-err "Failed to apply patch: $patchfile" >&2
                 wlr-err "  to file: $path (base: $base_file)" >&2
                 # Show what went wrong
-                patch "$current" "$patchfile" --dry-run --verbose 2>&1 | head -20 >&2 || true
+                patch -f "$current" "$patchfile" --dry-run --verbose 2>&1 | head -20 >&2 || true
                 rm -f "$tmp" "$previous"
                 return 1
             fi

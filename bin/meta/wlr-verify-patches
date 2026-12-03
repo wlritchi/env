@@ -127,9 +127,10 @@ render_layers() {
         step=$((step + 1))
         out="$TMP_DIR/render/step$step"
         log="$TMP_DIR/render/patch.log"
-        # patch asks whether to reverse a patch that is already applied; an
-        # empty stdin makes it answer no and fail instead of prompting.
-        if ! patch "$current" "$layer" -o "$out" >"$log" 2>&1 </dev/null; then
+        # -f: fail instead of asking whether to reverse an already-applied
+        # patch. BSD patch reads that answer from /dev/tty, not stdin, so
+        # </dev/null alone does not stop the prompt.
+        if ! patch -f "$current" "$layer" -o "$out" >"$log" 2>&1 </dev/null; then
             local details=("Base file: $base")
             if [ "$step" -gt 1 ]; then
                 details+=("Applied first: ${*:1:$((step - 1))}")

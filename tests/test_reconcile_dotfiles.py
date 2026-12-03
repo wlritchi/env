@@ -353,6 +353,22 @@ def test_normalization_hides_formatting_only_drift(world: World) -> None:
     assert '.plainrc: 1 hunk(s) (detached)' in result.stdout
 
 
+def test_normalization_skips_verify_patches(world: World) -> None:
+    # The runner must get SKIP with verify-patches appended to any existing value.
+    (world.public / '.pre-commit-config.yaml').write_text('repos: []\n')
+    log = world.public / 'skip.log'
+    runner = world.public / '.venv/bin/prek'
+    runner.parent.mkdir(parents=True)
+    runner.write_text(f'#!/bin/bash\necho "$SKIP" >>{log}\n')
+    runner.chmod(0o755)
+    rendered = world.rendered('.testrc')
+    rendered.write_text(rendered.read_text() + 'm\n')
+    world.env['SKIP'] = 'ty'
+    result = world.reconcile('', '--check')
+    assert result.returncode == 1, result.stderr
+    assert log.read_text() == 'ty,verify-patches\n'
+
+
 # ---------------------------------------------------------------------------
 # Linking when stdin is /dev/null, as in the git hook: no prompt can be answered.
 

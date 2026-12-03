@@ -228,8 +228,10 @@ def run_patch(content: bytes, patch_text: bytes) -> bytes | None:
         patch_file = Path(tmp, 'patch')
         patch_file.write_bytes(patch_text)
         out = Path(tmp, 'out')
+        # -f: never ask (BSD patch reads its answers from /dev/tty, not stdin).
         result = subprocess.run(  # noqa: S603
-            ['patch', str(source), str(patch_file), '-o', str(out)],  # noqa: S607
+            ['patch', '-f', str(source), str(patch_file), '-o', str(out)],  # noqa: S607
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
         )
@@ -391,6 +393,11 @@ def normalize(repo: Repo, target: Path, content: bytes, in_place: bool) -> bytes
     The hooks only see files inside the repo, so the content is written to
     the tracked file at target for the duration of the run. When target is
     the live file itself (in_place), its content is simply reformatted.
+
+    verify-patches is skipped: the base file temporarily holds rendered
+    content, so the patches would apply twice. The hooks get no stdin and no
+    controlling terminal, so a hook that asks a question cannot hang behind
+    the hidden output.
     """
     runner = hook_runner(repo)
     if runner is None:
@@ -404,6 +411,7 @@ def normalize(repo: Repo, target: Path, content: bytes, in_place: bool) -> bytes
         != 0
     ):
         return content
+    skip = ','.join(filter(None, [os.environ.get('SKIP'), 'verify-patches']))
     saved = None if in_place else target.read_bytes()
     stat = target.stat()
     try:
@@ -412,10 +420,13 @@ def normalize(repo: Repo, target: Path, content: bytes, in_place: bool) -> bytes
         subprocess.run(  # noqa: S603
             [*runner, 'run', '--files', str(rel)],
             cwd=repo.root,
+            env={**os.environ, 'SKIP': skip},
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
             timeout=300,
+            start_new_session=True,
         )
         return target.read_bytes()
     finally:
