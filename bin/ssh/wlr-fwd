@@ -9,12 +9,19 @@ set -euo pipefail
 #   wlr-fwd dir                      print the state directory
 #   wlr-fwd ensure                   make the state directory and links if they are missing, and
 #                                    set the identity slots again for the selected client
-#   wlr-fwd select [--socket PATH] [--pid PID] [--gone PID]
+#   wlr-fwd select [--socket PATH] [--pid PID] [--focus] [--gone PID]
 #                                    select a client (PID, or else the most recently active
-#                                    one that is not GONE) and point the links at its agents
+#                                    one that is not GONE) and point the links at its agents;
+#                                    with --focus, only hold PID while a watched session is
+#                                    selected
 #   wlr-fwd register PID             record the environment of the caller for tmux client PID
-#   wlr-fwd session-start PID        register a plain sshx session and select it
+#   wlr-fwd session-start PID        register a plain sshx session, select it, and start its
+#                                    watcher
 #   wlr-fwd session-end PID          remove a plain sshx session and select again
+#   wlr-fwd session-watch PID        (the watcher) select session PID when its terminal gets
+#                                    input, select a held client that gets input, and remove
+#                                    PID when it ends
+#   wlr-fwd release-held             select a held client that got input after its hold
 #   wlr-fwd identities               print the keys of the identity slots as TYPE BASE64,
 #                                    separated by commas (for WLR_FWD_IDENTITIES)
 #   wlr-fwd kind                     print local, remote, or none for the caller
@@ -25,13 +32,15 @@ set -euo pipefail
 #   wlr-fwd tmux-setup [--socket PATH]
 #                                    set the tmux global environment and select
 #
-# WLR_FWD_DIR overrides the state directory. WLR_FWD_LOCAL_SSH, WLR_FWD_LOCAL_SSH_FWD, and
+# WLR_FWD_DIR overrides the state directory. WLR_FWD_WATCH_INTERVAL sets the seconds between two
+# checks of a session watcher (default 3). WLR_FWD_LOCAL_SSH, WLR_FWD_LOCAL_SSH_FWD, and
 # WLR_FWD_LOCAL_GPG override the local agent sockets. The local identity order is
 # ~/.config/wlrenv/ssh-identities (custom.ssh-identities.order in machines/ssh-identities.nix).
 #
 # Dependencies: tmux (for tmux clients); gpgconf and wlr-pass-fwd (optional)
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+self="$script_dir/${BASH_SOURCE[0]##*/}"
 # shellcheck source=../../lib/wlr-tmux.bash
 source "$script_dir/../../lib/wlr-tmux.bash"
 
@@ -71,7 +80,7 @@ ensure_dir() {
     mkdir -p "$dir"
     check_dir
     chmod 700 "$dir"
-    mkdir -p "$dir/clients" "$dir/sessions" "$dir/gpg-fwd"
+    mkdir -p "$dir/clients" "$dir/sessions" "$dir/gpg-fwd" "$dir/held"
 }
 
 lock() {
@@ -96,6 +105,12 @@ link_ssh_dir() {
 
 mtime() {
     stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"
+}
+
+# The access time of a terminal is the time of its last input, as w(1) shows it. Linux updates
+# it at most every 8 seconds.
+atime() {
+    stat -c %X "$1" 2>/dev/null || stat -f %a "$1"
 }
 
 # Replace LINK with a symlink to TARGET in one rename, so that a reader never finds it missing.
@@ -238,6 +253,60 @@ describe_client() {
     describe_values "$connection" "$agent" "$gpg" "$forced" "$list"
 }
 
+# Print the value of NAME in a registration file.
+registered_value() {
+    local entry
+    while IFS= read -r -d '' entry; do
+        case "$entry" in
+            "$2"=*)
+                printf '%s\n' "${entry#*=}"
+                return 0
+                ;;
+        esac
+    done 2>/dev/null <"$1" || true
+}
+
+# Print the SSH_CONNECTION of a registered client or session.
+connection_of() {
+    local file
+    for file in "$dir/clients/$1.env" "$dir/sessions/$1.env"; do
+        if [ -f "$file" ]; then
+            registered_value "$file" SSH_CONNECTION
+            return 0
+        fi
+    done
+}
+
+# The activity time of a session is the last input on its terminal, or its start if that is
+# later or it has no terminal.
+session_activity() {
+    local file="$1" activity tty input
+    activity="$(mtime "$file")"
+    tty="$(registered_value "$file" SSH_TTY)"
+    if [ -n "$tty" ] && [ -c "$tty" ] && input="$(atime "$tty")" && [ "$input" -gt "$activity" ]; then
+        activity="$input"
+    fi
+    printf '%s\n' "$activity"
+}
+
+selected_pid() {
+    local best=''
+    read -r best _ <"$dir/selected" 2>/dev/null || true
+    printf '%s\n' "$best"
+}
+
+# A watched session is a live sshx session whose watcher runs.
+session_is_watched() {
+    local watcher=''
+    [ -f "$dir/sessions/$1.env" ] && kill -0 "$1" 2>/dev/null || return 1
+    read -r watcher <"$dir/sessions/$1.watch" 2>/dev/null || return 1
+    [ -n "$watcher" ] && kill -0 "$watcher" 2>/dev/null
+}
+
+remove_session() {
+    rm -f "$dir/sessions/$1.env" "$dir/sessions/$1.watch"
+}
+
 write_registration() {
     local file="$1" name
     {
@@ -263,6 +332,14 @@ set_tmux() {
     else
         tmux_cmd=("$tmux_bin")
     fi
+}
+
+# Print the activity time of tmux client PID, or nothing if it is not a client. Call set_tmux
+# first.
+client_activity() {
+    [ ${#tmux_cmd[@]} -gt 0 ] || return 0
+    "${tmux_cmd[@]}" list-clients -F '#{client_pid} #{client_activity}' 2>/dev/null |
+        awk -v pid="$1" '$1 == pid { print $2; exit }'
 }
 
 # Print the keys of the local order that have a .pub file, without .pub.
@@ -377,12 +454,58 @@ link_gnupg_fwd() {
     point "$socket" "$dir/gpg-agent.sock"
 }
 
+# While a watched session is selected, a focus or activity event of tmux client PID does not move
+# the selection, because such events also occur without the user at this machine (for example
+# when a dialog closes). Record the time of the event instead. The session watcher selects the
+# client when the client has input after that time. A client of the same connection as the
+# session is not held, because it has the same agents.
+hold_client() {
+    local pid="$1" socket="$2" selected activity now
+    selected="$(selected_pid)"
+    [ -n "$selected" ] && [ "$selected" != "$pid" ] || return 1
+    session_is_watched "$selected" || return 1
+    if [ -n "$(connection_of "$pid")" ] && [ "$(connection_of "$pid")" = "$(connection_of "$selected")" ]; then
+        return 1
+    fi
+    set_tmux "$socket"
+    activity="$(client_activity "$pid")"
+    now="$(date +%s)"
+    if [ -n "$activity" ] && [ "$activity" -gt "$now" ]; then
+        now="$activity"
+    fi
+    printf '%s\n%s\n' "$now" "$socket" >"$dir/held/$pid.tmp.$$"
+    mv -f "$dir/held/$pid.tmp.$$" "$dir/held/$pid"
+}
+
+cmd_release_held() {
+    local file pid baseline socket activity
+    for file in "$dir"/held/*; do
+        pid="${file##*/}"
+        case "$pid" in
+            '' | *[!0-9]*) continue ;;
+        esac
+        baseline=''
+        socket=''
+        { read -r baseline && IFS= read -r socket; } 2>/dev/null <"$file" || true
+        [ -n "$baseline" ] || continue
+        set_tmux "$socket"
+        activity="$(client_activity "$pid")"
+        if [ -z "$activity" ]; then
+            rm -f "$file"
+        elif [ "$activity" -gt "$baseline" ]; then
+            cmd_select --socket "$socket" --pid "$pid"
+            return 0
+        fi
+    done
+}
+
 cmd_select() {
-    local socket='' want='' gone='' best='' best_activity=-1 activity pid file
+    local socket='' want='' gone='' focus='' best='' best_activity=-1 activity pid file
     while [ $# -gt 0 ]; do
         case "$1" in
             --socket) socket="$2"; shift 2 ;;
             --pid) want="$2"; shift 2 ;;
+            --focus) focus=y; shift ;;
             --gone) gone="$2"; shift 2 ;;
             *) echo "wlr-fwd: unknown option: $1" >&2; exit 2 ;;
         esac
@@ -390,7 +513,11 @@ cmd_select() {
     ensure_dir
     lock
     if [ -n "$gone" ]; then
-        rm -f "$dir/clients/$gone.env" "$dir/sessions/$gone.env"
+        rm -f "$dir/clients/$gone.env"
+        remove_session "$gone"
+    fi
+    if [ -n "$focus" ] && [ -n "$want" ] && hold_client "$want" "$socket"; then
+        return 0
     fi
 
     set_tmux "$socket"
@@ -413,14 +540,14 @@ cmd_select() {
             pid="${file##*/}"
             pid="${pid%.env}"
             if ! kill -0 "$pid" 2>/dev/null; then
-                rm -f "$file"
+                remove_session "$pid"
                 continue
             fi
             if [ "$pid" = "$want" ]; then
                 best="$pid"
                 break
             fi
-            activity="$(mtime "$file")"
+            activity="$(session_activity "$file")"
             if [ "$activity" -gt "$best_activity" ]; then
                 best="$pid"
                 best_activity="$activity"
@@ -441,6 +568,48 @@ cmd_select() {
     fi
     apply
     printf '%s %s\n' "${best:-none}" "$kind" >"$dir/selected"
+    rm -f "$dir"/held/*
+}
+
+cmd_session_watch() {
+    local pid="$1" interval="${WLR_FWD_WATCH_INTERVAL:-3}" file tty last='' now selected
+    file="$dir/sessions/$pid.env"
+    [ -f "$file" ] || return 0
+    tty="$(registered_value "$file" SSH_TTY)"
+    if [ -n "$tty" ] && [ -c "$tty" ]; then
+        last="$(atime "$tty")"
+    else
+        tty=''
+    fi
+    while kill -0 "$pid" 2>/dev/null && [ -f "$file" ]; do
+        sleep "$interval"
+        kill -0 "$pid" 2>/dev/null && [ -f "$file" ] || break
+        # Each command runs in its own process, so that the lock is free between two checks.
+        if [ -n "$tty" ] && now="$(atime "$tty")" && [ "$now" -gt "$last" ]; then
+            last="$now"
+            selected="$(selected_pid)"
+            if [ "$selected" != "$pid" ] &&
+                { [ -z "$(connection_of "$selected")" ] ||
+                    [ "$(connection_of "$selected")" != "$(connection_of "$pid")" ]; }; then
+                "$self" select --pid "$pid" || true
+                continue
+            fi
+        fi
+        "$self" release-held || true
+    done
+    rm -f "$dir/sessions/$pid.watch"
+    # The session ended without session-end, for example because its shell got SIGHUP.
+    if [ -f "$file" ]; then
+        "$self" select --gone "$pid" || true
+    fi
+}
+
+# The watcher must not keep the lock, the terminal, or the output of the ssh session open.
+start_watcher() {
+    nohup "$self" session-watch "$1" </dev/null >/dev/null 2>&1 9>&- &
+    # Record the watcher here and not in the watcher, so that a hold just after session-start
+    # finds it.
+    printf '%s\n' "$!" >"$dir/sessions/$1.watch"
 }
 
 # The caller is a plain ssh shell (not in tmux) if it has SSH_CONNECTION (or SSH_CLIENT or
@@ -570,9 +739,17 @@ case "$command" in
         write_registration "$dir/sessions/$1.env"
         cmd_select --pid "$1"
         link_gnupg_fwd
+        start_watcher "$1"
         ;;
     session-end)
         cmd_select --gone "$1"
+        ;;
+    session-watch)
+        cmd_session_watch "$1"
+        ;;
+    release-held)
+        ensure_dir
+        cmd_release_held
         ;;
     identities)
         cmd_identities

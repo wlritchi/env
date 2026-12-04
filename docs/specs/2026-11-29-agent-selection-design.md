@@ -48,13 +48,38 @@ works through the local gpg-agent.
 
 tmux hooks run `wlr-fwd select`:
 
-- `client-attached`, `client-active`, and `client-focus-in` (`focus-events on`) select the client
-  that caused the hook.
+- `client-attached` selects the client that caused the hook.
+- `client-active` and `client-focus-in` (`focus-events on`) also select the client that caused the
+  hook, except while a watched `sshx` session is selected (see below).
 - `client-detached` selects the remaining client with the most recent activity, or local if no
   client remains. Clients of dead mosh sessions have old activity times, so they do not win.
 
-A plain `sshx` shell (without tmux) is also a candidate. Its remote command registers the session
-when it starts and removes the registration when it ends. Its activity time is its start time.
+An `sshx` session is also a candidate: a plain `sshx` shell (without tmux), or a remote command
+that `sshx` runs, for example `hyperspace attach` with `[attach] ssh = "sshx"`. Such a session
+does not need a tmux client. A Claude Code job, for example, runs in the Claude Code daemon of the
+remote machine, and the attach only copies terminal bytes. The daemon uses the fixed paths and
+the selection, as tmux panes do. The remote command registers the session when it starts and
+removes the registration when it ends. The command runs in a subshell, so this also occurs after
+an `exec` in the command.
+
+`wlr-fwd session-start` also starts a watcher for the session. Every few seconds (`WLR_FWD_WATCH_INTERVAL`, default 3), the watcher:
+
+- Selects the session when its terminal (`SSH_TTY`) had new input and another connection is
+  selected. The access time of a terminal is the time of its last input, as `w` shows it. Output
+  does not change it. Linux updates it at most every 8 seconds.
+- Selects a held client (see below) that had input after its hold.
+- Removes the session and selects again when the session process has ended without
+  `session-end`, for example after a SIGHUP.
+
+The activity time of a session is the later of its start time and the last input on its terminal.
+
+`client-focus-in` and `client-active` also occur without the user at the machine, for example
+when a dialog or a lock screen closes. So while a watched session is selected, these hooks do not
+select a client of another connection. They hold the client: `$XDG_RUNTIME_DIR/wlr-fwd/held/PID`
+records the time of the event. The watcher selects the client when its tmux activity time is
+later than that time, that is, after a key or mouse input. When the user goes back to the session
+host and types in a local terminal, the selection thus goes back to local in a few seconds. Each
+selection removes all holds.
 
 `wlr-fwd` finds out what a client has from the client's environment:
 
@@ -118,6 +143,12 @@ logout.
 `sshen` and `moshen` call `wlr-tmux-attach -A -s SESSION` by absolute path. `sshen` goes through
 `sshx`, so it forwards the agent and pass-fwd too. `sshx` gets an `--exec COMMAND` option for this.
 
+`sshx` takes the options of ssh, also after the host, as ssh does. A trailing remote command
+(`sshx [options] [--] HOST COMMAND...`) gets the same forwarding as `--exec`. The words of the
+command are joined with spaces, as ssh does, and the remote `sh` runs them with `eval` in a
+subshell. For a trailing command, `sshx` adds no `-t`. The exit status is that of ssh, so 255
+means that ssh could not connect.
+
 ### Chained connections
 
 In tmux on a machine where the selected client is remote, `sshx` forwards `ssh-agent-fwd.sock` and
@@ -135,5 +166,9 @@ practice, the login shell that starts niri). It leaves out `SSH_*`, `TMUX*`,
 ## Limits
 
 - On macOS, a client that does not come through `wlr-tmux-attach` counts as local.
-- Selection follows tmux client activity. A graphical program on the tmux host uses the selected
-  client's agent until a local terminal gets focus.
+- Selection follows tmux client activity and the input of `sshx` sessions. A graphical program on
+  the tmux host uses the selected client's agent until a local terminal gets focus, or, while a
+  watched session is selected, input.
+- A selected `sshx` session holds focus events on the host until a local client has input. If the
+  user goes back to the host and a program asks for the YubiKey before the user types in a local
+  terminal, the request goes to the machine of the session.

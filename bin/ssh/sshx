@@ -11,8 +11,11 @@ set -euo pipefail
 # docs/specs/2026-11-29-agent-selection-design.md describes which agents these are, also when
 # this machine is itself a remote of the user's machine.
 #
-# Usage: sshx [--exec COMMAND] [ssh options] HOST
-# --exec runs the shell command COMMAND on the remote in place of the login shell.
+# Usage: sshx [--exec COMMAND] [ssh options] [--] HOST [COMMAND...]
+# --exec runs the shell command COMMAND on the remote in place of the login shell. A trailing
+# COMMAND (joined with spaces, as ssh does) does the same, but sshx adds no -t for it, so that ssh
+# allocates a terminal only if the options ask for one. The remote sh runs the command in a
+# subshell, so that the cleanup also runs after an exec in it.
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fwd="$script_dir/wlr-fwd"
@@ -27,31 +30,59 @@ if [ "${1:-}" = --exec ]; then
     shift 2
 fi
 
+original=("$@")
+
+# Parse the options of ssh as ssh does: options can also come after HOST, up to the command or
+# "--".
+has_pty_arg=
+args=()
+dest=
+while :; do
+    OPTIND=1
+    while getopts ":46AaB:b:Cc:D:E:e:F:fGgI:i:J:KkL:l:Mm:NnO:o:p:Q:qR:S:sTtVvW:w:XxYy" o "$@"; do
+        case "$o" in
+            t | T)
+                has_pty_arg=y
+                args+=("-$o")
+                ;;
+            B | b | c | D | E | e | F | I | i | J | L | l | m | O | o | p | Q | R | S | W | w)
+                args+=("-$o" "$OPTARG")
+                ;;
+            '?' | ':')
+                # Unknown or incomplete: ssh shows the error.
+                exec ssh "${original[@]}"
+                ;;
+            *)
+                args+=("-$o")
+                ;;
+        esac
+    done
+    shift $((OPTIND - 1))
+    if [ -z "$dest" ] && [ $# -gt 0 ]; then
+        dest="$1"
+        shift
+        continue
+    fi
+    break
+done
+if [ -z "$dest" ]; then
+    exec ssh "${original[@]}"
+fi
+
+command_given=
+if [ $# -gt 0 ]; then
+    if [ -n "$remote_exec" ]; then
+        echo "sshx: --exec and a remote command cannot be used together" >&2
+        exit 2
+    fi
+    remote_exec="$*"
+    command_given=y
+fi
+
 apply_tmux_fix=
 if [ -n "${TMUX:-}" ] && [ -z "$remote_exec" ]; then
     apply_tmux_fix=y
 fi
-
-# parse known args to ssh
-has_pty_arg=
-while getopts ":46AaB:b:Cc:D:E:e:F:fGgI:i:J:KkL:l:Mm:NnO:o:p:Q:qR:S:sTtVvW:w:XxYy" o; do
-    case "$o" in
-        t|T)
-            has_pty_arg=y
-            ;;
-    esac
-done
-
-if [ "$#" -gt "$OPTIND" ]; then
-    # command was provided, just run that
-    # TODO reconsider this behaviour, it may be useful to wrap commands like this too
-    exec ssh "$@"
-fi
-
-args=()
-for arg in "${@:1:$OPTIND}"; do
-    args+=("$arg")
-done
 
 # Load the keys into the agents of this machine first, so that the passphrase prompt is here and
 # not on the remote. If the user is at another machine, its agents are already in use.
@@ -63,23 +94,27 @@ agent_sock="$("$fwd" forward-socket 2>/dev/null || true)"
 # pass-fwd identifies the remote by the local socket, so use the host name that ssh
 # verifies the host key for.
 pass_fwd_sock=
-pass_fwd_host="$(ssh -G "${args[@]}" 2>/dev/null | awk '$1 == "hostname" { print $2; exit }')"
+pass_fwd_host="$(ssh -G "${args[@]}" -- "$dest" 2>/dev/null | awk '$1 == "hostname" { print $2; exit }')"
 if [ -n "$pass_fwd_host" ]; then
     pass_fwd_sock="$("$fwd" gpg-forward-socket "$pass_fwd_host" 2>/dev/null || true)"
 fi
 
-if [ -z "$apply_tmux_fix$agent_sock$pass_fwd_sock$remote_exec" ]; then
+if [ -z "$apply_tmux_fix$agent_sock$pass_fwd_sock" ] && { [ -z "$remote_exec" ] || [ -n "$command_given" ]; }; then
     # nothing to do, run ssh directly
-    exec ssh "$@"
+    exec ssh "${original[@]}"
 fi
 
-if [ -z "$has_pty_arg" ]; then
+if [ -z "$has_pty_arg" ] && [ -z "$command_given" ]; then
     args+=("-t") # unclear how this would even work without -t
 fi
 
 cmd='"$SHELL"'
+command_arg=()
 if [ -n "$remote_exec" ]; then
-    cmd="$remote_exec"
+    # The remote sh gets the command as $1, so that a comment or an exec in it cannot skip the
+    # cleanup.
+    cmd='(eval "$1")'
+    command_arg=(sh "${remote_exec@Q}")
 fi
 cleanup=''
 if [ -n "$apply_tmux_fix" ]; then
@@ -119,6 +154,6 @@ fi
 if [ -n "$cleanup" ]; then
     cmd="cleanup() { $cleanup}; trap cleanup EXIT; $cmd"
 fi
-args+=(-- sh -c "${cmd@Q}")
+args+=(-- "$dest" sh -c "${cmd@Q}" "${command_arg[@]}")
 
 exec ssh "${args[@]}"
