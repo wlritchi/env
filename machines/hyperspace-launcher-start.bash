@@ -9,9 +9,6 @@
 # Environment:
 #   WLR_HYPERSPACE
 #       Path to the hyperspace client.
-#   WLR_HYPERSPACE_CLAUDE_ARGS_FILE
-#       Optional. A JSON list of Claude Code options, which becomes
-#       HYPERSPACE_LAUNCHER_CLAUDE_ARGS.
 #   WLR_HYPERSPACE_ENV_FILE
 #       Optional. Bash sources this file with `set -a` before the launcher
 #       starts. If the file does not exist, the launcher starts without it.
@@ -29,11 +26,6 @@ for dir in "$HOME/.local/bin" "$HOME/.nix-profile/bin"; do
     esac
 done
 export PATH
-
-if [[ -n "${WLR_HYPERSPACE_CLAUDE_ARGS_FILE:-}" ]]; then
-    HYPERSPACE_LAUNCHER_CLAUDE_ARGS=$(<"$WLR_HYPERSPACE_CLAUDE_ARGS_FILE")
-    export HYPERSPACE_LAUNCHER_CLAUDE_ARGS
-fi
 
 # A host can run the launcher before the file exists, so a missing file is
 # not an error. An unreadable file is an error: sessions must not start with

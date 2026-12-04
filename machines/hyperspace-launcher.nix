@@ -10,7 +10,9 @@
 #
 # The hyperspace client is a uv tool, not a Nix package, and its server URL
 # and token come from its own configuration (~/.config/hyperspace/config.toml
-# and the keyring or token cache).
+# and the keyring or token cache). Put the Claude Code options for a session
+# in launcher_claude_args in config.toml: `hyperspace launch` and
+# `hyperspace attach` read them from there too.
 {
   config,
   lib,
@@ -29,13 +31,6 @@ let
   environment = {
     WLR_HYPERSPACE = cfg.executable;
   }
-  // lib.optionalAttrs (cfg.claudeArgs != null) {
-    # systemd removes the quotes from an Environment= value, so the JSON goes
-    # in a file.
-    WLR_HYPERSPACE_CLAUDE_ARGS_FILE = toString (
-      pkgs.writeText "hyperspace-launcher-claude-args.json" (builtins.toJSON cfg.claudeArgs)
-    );
-  }
   // lib.optionalAttrs (cfg.environmentFile != null) {
     WLR_HYPERSPACE_ENV_FILE = cfg.environmentFile;
   }
@@ -52,27 +47,6 @@ in
       default = "${config.home.homeDirectory}/.local/bin/hyperspace";
       defaultText = lib.literalExpression ''"''${config.home.homeDirectory}/.local/bin/hyperspace"'';
       description = "The hyperspace client, as `uv tool install` puts it.";
-    };
-
-    claudeArgs = lib.mkOption {
-      type = lib.types.nullOr (lib.types.listOf lib.types.str);
-      default = [
-        "--dangerously-load-development-channels"
-        "plugin:subspace@subspace"
-        # The launcher puts its first message after these options, so the
-        # last option cannot take a list of values. The settings already
-        # give this mode, so this option changes nothing.
-        "--permission-mode"
-        "auto"
-      ];
-      description = ''
-        Claude Code options for each session that the launcher resumes
-        (HYPERSPACE_LAUNCHER_CLAUDE_ARGS). They replace launcher_claude_args
-        in config.toml; null uses config.toml. The resumed session gets
-        subspace messages only if the subspace channel loads. The launcher
-        refuses some options, and the last option must not take a list of
-        values (see docs/runners.md in the hyperspace repository).
-      '';
     };
 
     environment = lib.mkOption {
