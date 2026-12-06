@@ -11,6 +11,8 @@
 #                             succeed if NAME must not go into a shared environment
 #   wlr_tmux_name_is_local NAME
 #                             succeed if NAME must not go into the global environment of tmux
+#   wlr_push_session_env      in an interactive shell: copy the environment into systemd and dbus
+#                             (first shell only), and the host variables into a running tmux server
 #   wlr_tmux_host_vars        the host-level variables, which tmux shares with all panes
 #   wlr_tmux_start TMUX PLACEHOLDER
 #                             start a server with the detached session PLACEHOLDER
@@ -88,6 +90,29 @@ wlr_tmux_name_is_local() {
         FNM_* | CLAUDECODE | CLAUDE_CODE_ENTRYPOINT | WLR_ENV_ONLY) return 0 ;;
     esac
     return 1
+}
+
+# Only the first shell imports into systemd and dbus. The first shell is the login shell that
+# starts the graphical session; the display manager's login command sets WLR_FIRST_SHELL for it.
+# It copies its environment, without the local variables, into the systemd user manager and the
+# dbus activation environment. Other shells can have per-shell, per-worktree, or temporary
+# variables (XONSH_*, the WLR_ENV_PATH of a worktree, a venv in PATH). The manager would give them
+# to each service that starts later, and it never removes an imported variable. Each local shell
+# outside tmux copies the host variables into a running tmux server.
+wlr_push_session_env() {
+    local name names=()
+    [ -z "${TMUX:-}" ] && [ -z "${SSH_CONNECTION:-}" ] || return 0
+    if [ -n "${WLR_FIRST_SHELL:-}" ]; then
+        while IFS= read -r name; do
+            wlr_env_name_is_local "$name" || names+=("$name")
+        done < <(compgen -e)
+        if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+            dbus-update-activation-environment --systemd "${names[@]}"
+        elif command -v systemctl >/dev/null 2>&1; then
+            systemctl --user import-environment "${names[@]}"
+        fi
+    fi
+    "${BASH_SOURCE[0]%/*}/../bin/tmux/wlr-tmux-env" push >/dev/null 2>&1 || true
 }
 
 # Starts a server with the detached session PLACEHOLDER, so that the server has a session while it

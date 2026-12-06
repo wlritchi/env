@@ -147,7 +147,8 @@ if [ -z "$WLR_UNALIASED_PATH" ]; then
     export WLR_UNALIASED_PATH="$PATH"
 fi
 
-if [ -z "$WLR_ENV_PATH" ]; then
+# An inherited WLR_ENV_PATH can name a checkout that does not exist now (a removed worktree).
+if [ -z "$WLR_ENV_PATH" ] || ! [ -r "$WLR_ENV_PATH/env.bash" ]; then
     export WLR_ENV_PATH="$HOME/.wlrenv"
     [ -n "$BASH_SOURCE" ] && export WLR_ENV_PATH="$(realpath "${BASH_SOURCE%/*}")"
 fi
@@ -372,24 +373,11 @@ if [ -n "$WLR_ENV_ONLY" ]; then
 fi
 
 
-# push env into dbus and systemd, from a local shell outside tmux only (in practice, the login
-# shell that starts the graphical session). Leave out per-connection variables and reentrancy
-# guards: services and tmux servers that start later would get them
-# (see docs/specs/2026-11-29-agent-selection-design.md). A tmux server that runs already gets
-# the host-level variables (docs/specs/2026-11-29-tmux-first-use-design.md).
-if [ -n "$wlr_interactive" ] && [ -z "$TMUX" ] && [ -z "$SSH_CONNECTION" ]; then
+# push env into systemd and dbus (first shell only), and the host-level variables into a running
+# tmux server; see wlr_push_session_env
+if [ -n "$wlr_interactive" ]; then
     . "$WLR_ENV_PATH/lib/wlr-tmux.bash"
-    wlr_env_names=()
-    while IFS= read -r wlr_env_name; do
-        wlr_env_name_is_local "$wlr_env_name" || wlr_env_names+=("$wlr_env_name")
-    done < <(compgen -e)
-    if command -v dbus-update-activation-environment >/dev/null 2>&1; then
-        dbus-update-activation-environment --systemd "${wlr_env_names[@]}"
-    elif command -v systemctl >/dev/null 2>&1; then
-        systemctl --user import-environment "${wlr_env_names[@]}"
-    fi
-    "$WLR_ENV_PATH/bin/tmux/wlr-tmux-env" push >/dev/null 2>&1 || true
-    unset wlr_env_name wlr_env_names
+    wlr_push_session_env
 fi
 
 

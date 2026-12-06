@@ -68,8 +68,8 @@ The host variables are: `WAYLAND_DISPLAY`, `NIRI_SOCKET`, `DISPLAY`, `XAUTHORITY
 `lib/wlr-tmux.bash`, in one place. These variables describe the machine, not the client, so they
 do not conflict with the agent selection design.
 
-- The niri startup, and the `env.bash` systemd import (local shell outside tmux), copy the host
-  variables into the global environment of a running server. A new pane gets them.
+- The niri startup, and each interactive local shell outside tmux (`wlr_push_session_env`), copy
+  the host variables into the global environment of a running server. A new pane gets them.
 - xonsh asks tmux for the host variables before a command, at most once each minute
   (`on_precommand`, with the time of the last check kept in the shell). It sets each variable that
   tmux has and unsets each one that tmux has removed.
