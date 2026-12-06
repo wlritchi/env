@@ -20,6 +20,7 @@ in
     ./hyperspace-launcher.nix
     ./hyperspace-server.nix
     ./librewolf.nix
+    ./service-env.nix
     ./ssh-identities.nix
     ./subspace-server.nix
     ./uv-tools.nix

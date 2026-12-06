@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: wlr-niri-exec COMMAND [ARG]...
+#
+# ExecStart wrapper of niri.service (a drop-in from machines/service-env.nix). The user manager
+# gives services only environment.d and the unit settings, but niri passes its environment to each
+# program it starts. So this script adds the environment of a login shell (/etc/profile and
+# env.bash in env-only mode, without the local variables; see wlr_canonical_env), and then execs
+# COMMAND in the same process, so that the notify socket of the service still works.
+# See docs/specs/2026-12-06-service-environment-design.md.
+#
+# Dependencies: bash, env.bash
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+# Without its environment the desktop is less useful, but it must still start.
+if source "$repo/lib/wlr-tmux.bash"; then
+    while IFS= read -r -d '' entry; do
+        export "${entry?}"
+    done < <(wlr_canonical_env --login)
+else
+    echo "wlr-niri-exec: cannot load $repo/lib/wlr-tmux.bash; starting without the login environment" >&2
+fi
+
+exec "$@"

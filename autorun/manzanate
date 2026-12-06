@@ -32,6 +32,6 @@ while ! compgen -G '/dev/dri/card*' >/dev/null; do
 done
 echo "DRM devices ready: $(ls /dev/dri/card* 2>/dev/null) (display driver: $(display_driver || echo none))"
 
-echo "starting niri-session"
-niri-session
-echo "niri-session exited with code $?"
+echo "starting wlr-niri-session"
+wlr-niri-session
+echo "wlr-niri-session exited with code $?"

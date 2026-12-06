@@ -59,7 +59,8 @@ environment the same for every start, `wlr-tmux-on-start` runs `env.bash` in a n
 exports variables (`WLR_ENV_ONLY=1`: no prompts, no update check, no exec of tmux or xonsh), and
 copies the result into the global environment with `set-environment -g`. It leaves out the
 per-connection variables (`wlr_tmux_clean_env`), the shell reentrancy guards and shell-internal
-variables, the same list that the systemd environment import leaves out.
+variables. `wlr_canonical_env` in `lib/wlr-tmux.bash` does this; `wlr-niri-exec` uses it too
+(docs/specs/2026-12-06-service-environment-design.md).
 
 ### Host-level variables that appear later
 
@@ -68,7 +69,7 @@ The host variables are: `WAYLAND_DISPLAY`, `NIRI_SOCKET`, `DISPLAY`, `XAUTHORITY
 `lib/wlr-tmux.bash`, in one place. These variables describe the machine, not the client, so they
 do not conflict with the agent selection design.
 
-- The niri startup, and each interactive local shell outside tmux (`wlr_push_session_env`), copy
+- The niri startup, and each interactive local shell outside tmux (`wlr_push_tmux_host_env`), copy
   the host variables into the global environment of a running server. A new pane gets them.
 - xonsh asks tmux for the host variables before a command, at most once each minute
   (`on_precommand`, with the time of the last check kept in the shell). It sets each variable that

@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: wlr-niri-session
+#
+# Starts niri.service and waits for it to stop, as niri-session does. niri-session imports the
+# whole environment of its shell into the systemd user manager, which gives it to each service
+# that starts later. This script imports only the logind variables of the login session, which
+# niri needs to take the seat. niri.service gets the rest of its environment from wlr-niri-exec.
+# See docs/specs/2026-12-06-service-environment-design.md.
+#
+# Dependencies: systemctl, dbus-update-activation-environment (optional)
+
+session_vars=(XDG_SESSION_ID XDG_SEAT XDG_VTNR XDG_SESSION_CLASS)
+# niri --session imports these itself; niri-session removes them when niri stops.
+niri_vars=(WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP NIRI_SOCKET)
+
+if systemctl --user -q is-active niri.service; then
+    echo 'A niri session is already running.' >&2
+    exit 1
+fi
+
+systemctl --user reset-failed
+
+names=()
+for name in "${session_vars[@]}"; do
+    [ -n "${!name:-}" ] && names+=("$name")
+done
+if [ "${#names[@]}" -gt 0 ]; then
+    if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+        dbus-update-activation-environment --systemd "${names[@]}"
+    else
+        systemctl --user import-environment "${names[@]}"
+    fi
+fi
+
+status=0
+systemctl --user --wait start niri.service || status=$?
+
+systemctl --user start --job-mode=replace-irreversibly niri-shutdown.target || true
+
+# A lingering manager outlives the session, so it must not keep the values of this session.
+systemctl --user unset-environment "${niri_vars[@]}" "${session_vars[@]}" || true
+
+exit "$status"

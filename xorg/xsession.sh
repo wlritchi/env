@@ -78,7 +78,8 @@ if [ -f "$HOME/.xmonad/xmonad.state" ]; then
     rm "$HOME/.xmonad/xmonad.state"
 fi
 
-systemctl --user import-environment PATH DBUS_SESSION_BUS_ADDRESS
+# Services get PATH from environment.d (machines/service-env.nix); an import would override it.
+systemctl --user import-environment DBUS_SESSION_BUS_ADDRESS
 systemctl --no-block --user start xsession.target
 
 if cmd_exists tmux; then

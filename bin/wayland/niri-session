@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Shadows the niri-session of the distro, which imports the whole environment of the shell into
+# the systemd user manager. See wlr-niri-session.
+exec "$(dirname "${BASH_SOURCE[0]}")/wlr-niri-session" "$@"

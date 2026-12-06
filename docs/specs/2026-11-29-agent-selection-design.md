@@ -158,16 +158,11 @@ machine as the source of the request.
 
 ### Systemd environment import
 
-`env.bash` imports its environment into systemd and dbus only in the first shell: the local login
-shell outside tmux that starts niri, which has `WLR_FIRST_SHELL` set (`wlr_push_session_env` in
-`lib/wlr-tmux.bash`). It leaves out `SSH_*`, `TMUX*`, `GIT_CONFIG_*`, `PASSWORD_STORE_GPG_OPTS`,
-`WLR_FWD_*`, the shell reentrancy guards (`WLR_TMUX`, `WLR_XONSH`, and others), and
-shell-internal variables.
-
-Other local shells outside tmux do not import. Their environment can have per-shell variables
-(`XONSH_*`), the `WLR_ENV_PATH` of a worktree, or a temporary venv in `PATH`. The manager keeps
-each imported variable until a later import changes it, and gives it to each service that starts
-after the import.
+Shells do not import into systemd or dbus. A per-connection variable (`SSH_AUTH_SOCK`,
+`WLR_FWD_*`) in the manager would go to each service that starts later. Services get `PATH` and
+the host-level variables (among them the `wlr-fwd` link in `SSH_AUTH_SOCK`) from environment.d,
+and niri gets the environment of a login shell from its own wrapper. See
+`docs/specs/2026-12-06-service-environment-design.md`.
 
 ## Limits
 

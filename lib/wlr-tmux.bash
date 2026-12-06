@@ -11,9 +11,11 @@
 #                             succeed if NAME must not go into a shared environment
 #   wlr_tmux_name_is_local NAME
 #                             succeed if NAME must not go into the global environment of tmux
-#   wlr_push_session_env      in an interactive shell: copy the environment into systemd and dbus
-#                             (first shell only), and the host variables into a running tmux server
+#   wlr_push_tmux_host_env    in an interactive local shell: copy the host variables into a running
+#                             tmux server
 #   wlr_tmux_host_vars        the host-level variables, which tmux shares with all panes
+#   wlr_canonical_env [--login]
+#                             print the variables that env.bash exports, without the local ones
 #   wlr_tmux_start TMUX PLACEHOLDER
 #                             start a server with the detached session PLACEHOLDER
 #   wlr_tmux_wait_ready TMUX [TIMEOUT]
@@ -92,27 +94,36 @@ wlr_tmux_name_is_local() {
     return 1
 }
 
-# Only the first shell imports into systemd and dbus. The first shell is the login shell that
-# starts the graphical session; the display manager's login command sets WLR_FIRST_SHELL for it.
-# It copies its environment, without the local variables, into the systemd user manager and the
-# dbus activation environment. Other shells can have per-shell, per-worktree, or temporary
-# variables (XONSH_*, the WLR_ENV_PATH of a worktree, a venv in PATH). The manager would give them
-# to each service that starts later, and it never removes an imported variable. Each local shell
-# outside tmux copies the host variables into a running tmux server.
-wlr_push_session_env() {
-    local name names=()
+# Each local shell outside tmux copies the host variables into a running tmux server. Shells do not
+# import into systemd or dbus: services get their environment from environment.d and their units,
+# and niri.service gets the canonical environment from wlr-niri-exec
+# (docs/specs/2026-12-06-service-environment-design.md).
+wlr_push_tmux_host_env() {
     [ -z "${TMUX:-}" ] && [ -z "${SSH_CONNECTION:-}" ] || return 0
-    if [ -n "${WLR_FIRST_SHELL:-}" ]; then
-        while IFS= read -r name; do
-            wlr_env_name_is_local "$name" || names+=("$name")
-        done < <(compgen -e)
-        if command -v dbus-update-activation-environment >/dev/null 2>&1; then
-            dbus-update-activation-environment --systemd "${names[@]}"
-        elif command -v systemctl >/dev/null 2>&1; then
-            systemctl --user import-environment "${names[@]}"
-        fi
-    fi
     "${BASH_SOURCE[0]%/*}/../bin/tmux/wlr-tmux-env" push >/dev/null 2>&1 || true
+}
+
+# Runs env.bash in env-only mode in a new bash, and prints each variable that it exports as
+# NAME=VALUE followed by a NUL. Leaves out the local variables (wlr_tmux_name_is_local) and the
+# PATH entry of fnm, because env.bash makes a new one for each shell. With --login, the new bash
+# first reads /etc/profile, as a login shell does: a systemd service does not have its variables.
+wlr_canonical_env() {
+    local repo entry name value
+    local script='. "$1/env.bash" </dev/null >/dev/null 2>&1; exec env -0'
+    repo="$(cd "${BASH_SOURCE[0]%/*}/.." && pwd)"
+    if [ "${1:-}" = --login ]; then
+        script='[ -r /etc/profile ] && . /etc/profile </dev/null >/dev/null 2>&1; '"$script"
+    fi
+    while IFS= read -r -d '' entry; do
+        name=${entry%%=*}
+        value=${entry#*=}
+        [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+        wlr_tmux_name_is_local "$name" && continue
+        if [ "$name" = PATH ]; then
+            value=$(printf '%s' "$value" | tr ':' '\n' | { grep -v fnm_multishells || true; } | paste -sd: -)
+        fi
+        printf '%s=%s\0' "$name" "$value"
+    done < <(WLR_ENV_ONLY=1 "${wlr_tmux_clean_env[@]}" bash --noprofile --norc -c "$script" _ "$repo")
 }
 
 # Starts a server with the detached session PLACEHOLDER, so that the server has a session while it

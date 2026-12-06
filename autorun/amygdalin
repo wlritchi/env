@@ -7,4 +7,4 @@ while ! [ -e /dev/dri/card1 ] && ! [ -e /dev/dri/card2 ]; do
     sleep 1
 done
 
-exec niri-session
+exec wlr-niri-session

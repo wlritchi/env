@@ -373,15 +373,15 @@ if [ -n "$WLR_ENV_ONLY" ]; then
 fi
 
 
-# push env into systemd and dbus (first shell only), and the host-level variables into a running
-# tmux server; see wlr_push_session_env
+# push the host-level variables into a running tmux server; see wlr_push_tmux_host_env
 if [ -n "$wlr_interactive" ]; then
     . "$WLR_ENV_PATH/lib/wlr-tmux.bash"
-    wlr_push_session_env
+    wlr_push_tmux_host_env
 fi
 
 
-# do host-specific autorun
+# do host-specific autorun: WLR_FIRST_SHELL is set only in the autologin shell, which the display
+# manager starts (~/.initial-session in the private overlay), not in the first terminal shell
 if [ -n "$WLR_FIRST_SHELL" ]; then
     export WLR_FIRST_SHELL=
     if [ -x "$WLR_ENV_PATH/autorun/$HOSTNAME" ]; then
