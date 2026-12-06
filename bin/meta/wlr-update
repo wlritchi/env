@@ -1,0 +1,360 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: wlr-update [--auto | --status]
+#
+# Updates the public repo and the private overlay from upstream, verifies the
+# signatures of the new commits, and runs the post-upgrade hooks.
+# See docs/specs/2026-12-06-background-updates-design.md.
+#
+# Without options, the update runs in the foreground and can prompt: it
+# reconciles dotfile drift, rebases local commits onto upstream (which signs
+# them), and does the post-upgrade steps that need sudo.
+#
+# --auto is for the timer (wlr-update-service). It never prompts, signs, or
+# uses sudo. It records each step that needs the user in the pending file and
+# skips it. The prompt, the tmux status line, and new shells show the pending
+# file. A later wlr-update does the skipped steps.
+#
+# --status prints the steps that wait.
+#
+# Exit status: 1 if a step failed or (without --auto) a step waits; else 0.
+#
+# Dependencies: git, curl
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../../lib/wlr-update.bash
+source "$script_dir/../../lib/wlr-update.bash"
+
+usage() {
+    sed -n '4,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"
+}
+
+auto=
+case "${1:-}" in
+    '') ;;
+    --auto) auto=y ;;
+    --status)
+        if [ -s "$wlr_update_pending_file" ]; then
+            cat "$wlr_update_pending_file"
+            exit 1
+        fi
+        echo 'Nothing waits.'
+        exit 0
+        ;;
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac
+
+: "${WLR_ENV_PATH:=$(cd "$script_dir/../.." && pwd)}"
+PRIVATE_ENV_PATH="$HOME/.wlrenv-private"
+state_dir="$wlr_update_state_dir"
+mkdir -p "$state_dir"
+log="$state_dir/auto.log"
+applied_file="$state_dir/applied"
+deferred_file="$state_dir/deferred"
+lock_dir="$state_dir/lock"
+
+if [ -n "$auto" ]; then
+    if [ -f "$log" ] && [ "$(wc -c <"$log")" -gt 1000000 ]; then
+        mv -f "$log" "$log.1"
+    fi
+    exec >>"$log" 2>&1 </dev/null
+    printf '\n== %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')"
+    export GIT_TERMINAL_PROMPT=0
+fi
+
+take_lock() {
+    local pid waiting=
+    while ! mkdir "$lock_dir" 2>/dev/null; do
+        pid="$(cat "$lock_dir/pid" 2>/dev/null || true)"
+        if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+            rm -rf "$lock_dir"
+            continue
+        fi
+        if [ -n "$auto" ]; then
+            echo "another update runs (pid ${pid:-unknown}); stopping"
+            exit 0
+        fi
+        if [ -z "$waiting" ]; then
+            wlr-working "waiting for the update that runs now (pid ${pid:-unknown}, log $log)"
+            waiting=y
+        fi
+        sleep 2
+    done
+    echo $$ >"$lock_dir/pid"
+    trap 'rm -rf "$lock_dir"' EXIT
+}
+take_lock
+
+# Steps that wait for the user, and steps that failed. They go into the pending file.
+needs=()
+failures=()
+need() {
+    needs+=("$*")
+    wlr-warn "$*"
+}
+fail() {
+    failures+=("$*")
+    wlr-err "$*"
+}
+
+# Prints the HEADs of the public repo and the private overlay ("-" if there is none).
+heads() {
+    local private=-
+    if [ -d "$PRIVATE_ENV_PATH" ]; then
+        private="$(git -C "$PRIVATE_ENV_PATH" rev-parse HEAD 2>/dev/null || echo -)"
+    fi
+    printf '%s %s\n' "$(git -C "$WLR_ENV_PATH" rev-parse HEAD)" "$private"
+}
+
+# On the first run, take the current commits as applied.
+if ! [ -s "$applied_file" ]; then
+    heads >"$applied_file"
+fi
+
+write_pending() {
+    local tmp="$state_dir/pending.tmp" item
+    : >"$tmp"
+    for item in ${needs[@]+"${needs[@]}"}; do
+        printf '%s\n' "$item" >>"$tmp"
+    done
+    for item in ${failures[@]+"${failures[@]}"}; do
+        printf 'failed: %s\n' "$item" >>"$tmp"
+    done
+    if [ -s "$tmp" ]; then
+        mv -f "$tmp" "$wlr_update_pending_file"
+    else
+        rm -f "$tmp" "$wlr_update_pending_file"
+    fi
+    if command -v tmux >/dev/null 2>&1; then
+        wlr_update_publish_tmux tmux >/dev/null 2>&1 || true
+    fi
+}
+
+finish() {
+    write_pending
+    if [ -n "$auto" ]; then
+        if [ "${#failures[@]}" -gt 0 ]; then
+            exit 1
+        fi
+        exit 0
+    fi
+    if [ "${#needs[@]}" -gt 0 ] || [ "${#failures[@]}" -gt 0 ]; then
+        wlr-err "update incomplete; see the messages above"
+        exit 1
+    fi
+    wlr-good 'update complete'
+    exit 0
+}
+
+online=y
+if ! curl -q 1.1.1.1 >/dev/null 2>&1; then
+    if [ -n "$auto" ]; then
+        echo 'no internet, skipping update'
+        exit 0
+    fi
+    wlr-warn 'no internet, skipping the fetch'
+    online=
+fi
+
+wlr-working 'update check'
+
+# The git config names the signing wrapper (gpg.ssh.program) without a path.
+# Without the wlrenv PATH (for example in a test), bin/git is not on it, so
+# commits made by the reconcile tool and commits replayed by the rebase below
+# could not be signed.
+export PATH="$WLR_ENV_PATH/bin/git:$PATH"
+
+# Reconcile dotfile drift before pulling, so edits that programs made to live
+# dotfiles are separated from upstream changes. Accepted edits become local
+# commits that the update below rebases onto upstream. The tool is installed
+# by wlr-install-self into uv's tool bin dir, which may not be on PATH.
+reconcile="$(command -v wlr-reconcile-dotfiles 2>/dev/null || true)"
+if [ -z "$reconcile" ] && [ -x "$HOME/.local/bin/wlr-reconcile-dotfiles" ]; then
+    reconcile="$HOME/.local/bin/wlr-reconcile-dotfiles"
+fi
+if [ -n "$reconcile" ] && [ -n "$auto" ]; then
+    reconcile_status=0
+    "$reconcile" --check || reconcile_status=$?
+    case "$reconcile_status" in
+        0) ;;
+        1)
+            need 'Dotfiles have drifted; wlr-update reconciles them before it pulls.'
+            finish
+            ;;
+        *)
+            fail "wlr-reconcile-dotfiles --check failed (see $log)"
+            finish
+            ;;
+    esac
+elif [ -n "$reconcile" ] && [ -t 0 ] && [ -t 1 ]; then
+    "$reconcile" || wlr-warn 'dotfile drift reconciliation failed; continuing with update'
+fi
+
+# Update a single repo with signature verification
+# Args: repo_path remote_url allowed_signers_file
+# Returns: 0 if updated, 1 if no changes or error
+update_repo() {
+    local repo_path="$1"
+    local remote_url="$2"
+    local allowed_signers="$3"
+    local repo_name
+    repo_name="$(basename "$repo_path")"
+
+    if [[ ! -d "$repo_path" ]]; then
+        return 1
+    fi
+
+    # Find or create remote for updates
+    local update_remote=""
+    while IFS= read -r remote; do
+        if [ "$(git -C "$repo_path" remote get-url "$remote" 2>/dev/null)" == "$remote_url" ]; then
+            update_remote="$remote"
+            break
+        fi
+    done < <(git -C "$repo_path" remote)
+
+    if [ -z "$update_remote" ]; then
+        git -C "$repo_path" remote add updates "$remote_url"
+        update_remote=updates
+    fi
+
+    # SECURITY: Read allowed signers from current validated HEAD BEFORE fetching
+    # This prevents an attacker from modifying the allowed signers in a malicious commit
+    local signers_content=""
+    if [[ -f "$allowed_signers" ]]; then
+        signers_content="$(cat "$allowed_signers")"
+    else
+        fail "$repo_name: no allowed signers file found at $allowed_signers"
+        return 1
+    fi
+
+    if ! git -C "$repo_path" fetch "$update_remote"; then
+        fail "$repo_name: fetch from $remote_url failed"
+        return 1
+    fi
+    local local_commit remote_commit
+    local_commit="$(git -C "$repo_path" rev-parse HEAD)"
+    remote_commit="$(git -C "$repo_path" rev-parse "$update_remote/main")"
+
+    # If nothing to do, exit early
+    if [ "$local_commit" == "$remote_commit" ]; then
+        wlr-good "$repo_name: no new changes"
+        return 1
+    fi
+    if git -C "$repo_path" merge-base --is-ancestor "$remote_commit" "$local_commit"; then
+        wlr-good "$repo_name: ahead of upstream, nothing to pull"
+        return 1
+    fi
+
+    # Verify signature using the signers from BEFORE the fetch
+    # Create a temp file with the pre-fetch signers content
+    local temp_signers verified=y
+    temp_signers="$(mktemp)"
+    echo "$signers_content" >"$temp_signers"
+
+    # gpg.program=/dev/null - disable validation of GPG signatures entirely
+    # Use ssh-keygen directly before the signing wrapper is on PATH.
+    # gpg.ssh.allowedSignersFile - only accept SSH signatures from our known-good list
+    git -C "$repo_path" -c gpg.program=/dev/null -c gpg.ssh.program=ssh-keygen -c gpg.ssh.allowedSignersFile="$temp_signers" verify-commit "$remote_commit" || verified=
+    rm -f "$temp_signers"
+    if [ -z "$verified" ]; then
+        fail "$repo_name: update failed, bad signature"
+        return 1
+    fi
+
+    if git -C "$repo_path" merge-base --is-ancestor "$local_commit" "$remote_commit"; then
+        if ! git -C "$repo_path" merge --ff-only "$remote_commit"; then
+            fail "$repo_name: update failed, could not fast-forward (uncommitted changes in the way?)"
+            return 1
+        fi
+    else
+        # Local commits (for example from wlr-reconcile-dotfiles) sit on an
+        # older upstream. Replay them on top of the verified remote commit.
+        # The rebase signs each commit, so only a foreground run does it.
+        if [ -n "$auto" ]; then
+            need "$repo_name: local commits need a rebase onto upstream, which signs them."
+            return 1
+        fi
+        if [ -n "$(git -C "$repo_path" status --porcelain --untracked-files=no)" ]; then
+            fail "$repo_name: diverged from upstream with uncommitted changes; commit or discard them, then rerun wlr-update"
+            return 1
+        fi
+        wlr-warn "$repo_name: local commits diverge from upstream, rebasing onto $remote_commit"
+        if ! git -C "$repo_path" rebase "$remote_commit"; then
+            git -C "$repo_path" rebase --abort || true
+            fail "$repo_name: rebase onto upstream failed; resolve manually with git -C $repo_path rebase $update_remote/main"
+            return 1
+        fi
+    fi
+    git -C "$repo_path" submodule update --init --recursive
+    return 0
+}
+
+if [ -n "$online" ]; then
+    # Update public repo first (it contains the update scripts)
+    update_repo "$WLR_ENV_PATH" "https://github.com/wlritchi/env" "$WLR_ENV_PATH/.allowed_signers" || true
+
+    # Private repo uses its own remote URL and allowed signers
+    if [[ -d "$PRIVATE_ENV_PATH" ]]; then
+        private_remote_url="$(git -C "$PRIVATE_ENV_PATH" remote get-url origin 2>/dev/null || echo "")"
+        if [[ -n "$private_remote_url" ]]; then
+            update_repo "$PRIVATE_ENV_PATH" "$private_remote_url" "$PRIVATE_ENV_PATH/.allowed_signers" || true
+        fi
+    fi
+fi
+
+# Runs the post-upgrade hooks of both repos. In auto mode, a hook appends a
+# line to $WLR_UPDATE_DEFER_FILE for each step that needs the user, and skips
+# that step.
+run_post_upgrade() {
+    local current="$1" applied="$2" defer_file hook item ok=y
+    defer_file="$(mktemp)"
+    # Let post-upgrade hooks (from the new commit) see where we upgraded from
+    export WLR_UPGRADE_OLD_COMMIT="${applied%% *}"
+    if [ -n "$auto" ]; then
+        export WLR_UPDATE_AUTO=1 WLR_UPDATE_DEFER_FILE="$defer_file"
+    fi
+    # Run public repo hooks first
+    for hook in "$WLR_ENV_PATH/hooks/post-upgrade" "$PRIVATE_ENV_PATH/hooks/post-upgrade"; do
+        [ -x "$hook" ] || continue
+        if ! "$hook"; then
+            fail "post-upgrade hook $hook failed${auto:+ (see $log)}"
+            ok=
+            break
+        fi
+    done
+    if [ -s "$defer_file" ]; then
+        while IFS= read -r item; do
+            needs+=("$item")
+        done <"$defer_file"
+        { echo "$current"; cat "$defer_file"; } >"$deferred_file"
+    elif [ -n "$ok" ]; then
+        echo "$current" >"$applied_file"
+        rm -f "$deferred_file"
+    fi
+    rm -f "$defer_file"
+}
+
+current="$(heads)"
+applied="$(cat "$applied_file")"
+if [ "$current" != "$applied" ]; then
+    if [ -n "$auto" ] && [ -s "$deferred_file" ] && [ "$(head -n 1 "$deferred_file")" = "$current" ]; then
+        # The hooks ran for these commits and left steps for the user. Do not
+        # repeat the other steps on each run.
+        while IFS= read -r item; do
+            needs+=("$item")
+        done < <(tail -n +2 "$deferred_file")
+    else
+        run_post_upgrade "$current" "$applied"
+    fi
+fi
+
+finish

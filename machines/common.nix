@@ -23,6 +23,7 @@ in
     ./ssh-identities.nix
     ./subspace-server.nix
     ./uv-tools.nix
+    ./wlr-update.nix
     ccpatch.homeManagerModules.default
   ];
 

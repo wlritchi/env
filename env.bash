@@ -293,14 +293,17 @@ try_source "${XDG_CONFIG_HOME:-$HOME/.config}/env"
 try_source "${XDG_CONFIG_HOME:-$HOME/.config}/env_secret"
 
 
-# check for update, at most once an hour
+# show the update steps that wait for the user (a timer runs the update,
+# see docs/specs/2026-12-06-background-updates-design.md)
 
-if [ -n "$wlr_interactive" ]; then
-    if "$WLR_ENV_PATH/bin/meta/wlr-check-update"; then
-        . "$WLR_ENV_PATH/env.bash"
-        return
-    fi
+wlr_update_pending="${XDG_STATE_HOME:-$HOME/.local/state}/wlrenv/update/pending"
+if [ -n "$wlr_interactive" ] && [ -s "$wlr_update_pending" ]; then
+    while IFS= read -r wlr_update_item; do
+        warnings+=("wlr-update: $wlr_update_item")
+    done <"$wlr_update_pending"
+    unset wlr_update_item
 fi
+unset wlr_update_pending
 
 
 # initialize PATH for custom aliases, wrappers, and scripts
@@ -453,12 +456,15 @@ fi
 
 # set up prompt
 
-export PS1='\[\033[31m<\]\n\[\033[0G\033[m\]$(foo=$?; [ $foo -gt 0 ] && printf "[%s]" $foo; unset foo)\[\033[0;31m\]\t\[\033[0;32m\]\u@\h\[\033[0;34m\]\w\[\033[m\]\$ '
+# [wlr-update] while update steps wait for the user
+wlr_update_ps1='\[\033[0;33m\]$([ -s "${XDG_STATE_HOME:-$HOME/.local/state}/wlrenv/update/pending" ] && printf "[wlr-update]")'
+export PS1='\[\033[31m<\]\n\[\033[0G\033[m\]$(foo=$?; [ $foo -gt 0 ] && printf "[%s]" $foo; unset foo)'"$wlr_update_ps1"'\[\033[0;31m\]\t\[\033[0;32m\]\u@\h\[\033[0;34m\]\w\[\033[m\]\$ '
 export PS4='$(foo=$?; [ $foo -gt 0 ] && printf "[%s]" $foo; unset foo)+ ${FUNCNAME[0]:+${FUNCNAME[0]}():}line ${LINENO}: '
 
 if command -v __git_ps1 >/dev/null 2>&1; then
-    export PS1='\[\033[31m<\]\n\[\033[0G\033[m\]$(foo=$?; [ $foo -gt 0 ] && printf "[%s]" $foo; unset foo)\[\033[0;31m\]\t\[\033[0;32m\]\u@\h\[\033[0;34m\]\w\[\033[0;33m\]$(__git_ps1 "(%s)")\[\033[m\]\$ '
+    export PS1='\[\033[31m<\]\n\[\033[0G\033[m\]$(foo=$?; [ $foo -gt 0 ] && printf "[%s]" $foo; unset foo)'"$wlr_update_ps1"'\[\033[0;31m\]\t\[\033[0;32m\]\u@\h\[\033[0;34m\]\w\[\033[0;33m\]$(__git_ps1 "(%s)")\[\033[m\]\$ '
 fi
+unset wlr_update_ps1
 
 
 # use aliases to resolve naming conflicts and overwrite default behaviour

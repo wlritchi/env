@@ -6,10 +6,13 @@ source "${BASH_SOURCE[0]%/*}/../../lib/nix-flake.bash"
 
 usage() {
     cat <<'USAGE'
-usage: wlr-nix-rebuild [--override-input INPUT FLAKEREF]...
+usage: wlr-nix-rebuild [--override-input INPUT FLAKEREF]... [--no-sudo]
 
 Rebuild the home-manager (and on macOS, nix-darwin) environment. Use
 wlr-nix-hm to run other home-manager subcommands with the same setup.
+
+--no-sudo builds the nix-darwin system but does not activate it. If the new
+system differs from the current one, the exit status is 75.
 
 USAGE
     wlr_nix_flake_usage_overrides
@@ -23,10 +26,15 @@ case "${1:-}" in
 esac
 
 wlr_nix_flake_setup "$@"
-if [[ ${#wlr_nix_flake_args[@]} -gt 0 ]]; then
-    usage >&2
-    exit 1
-fi
+no_sudo=
+for arg in ${wlr_nix_flake_args[@]+"${wlr_nix_flake_args[@]}"}; do
+    if [[ "$arg" == --no-sudo ]]; then
+        no_sudo=y
+    else
+        usage >&2
+        exit 1
+    fi
+done
 
 wlr_nix_flake_run home-manager switch
 
@@ -39,7 +47,11 @@ if [ "$(uname -s)" = "Darwin" ]; then
     NEW_SYSTEM="$(readlink ./result)"
     CURRENT_SYSTEM="$(readlink /run/current-system 2>/dev/null || echo "")"
 
-    if [ "${NEW_SYSTEM}" != "${CURRENT_SYSTEM}" ]; then
+    if [ "${NEW_SYSTEM}" != "${CURRENT_SYSTEM}" ] && [ -n "$no_sudo" ]; then
+        echo "nix-darwin: changes to activate; run wlr-nix-rebuild without --no-sudo"
+        rm -f ./result
+        exit 75
+    elif [ "${NEW_SYSTEM}" != "${CURRENT_SYSTEM}" ]; then
         # sudo's env_reset strips NIX_HOSTNAME/NIX_SYSTEM/NIX_CONFIG/HOME by
         # default; preserve them so the impure flake sees the same environment
         # as the unprivileged build above.

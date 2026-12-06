@@ -22,7 +22,7 @@ rust-utils/
 
 ### Deployment (Nix)
 All utilities are built and installed via Nix derivations defined in `machines/pkgs/`:
-- Automatically built when running `wlr-check-update` (via `hooks/post-upgrade` → `wlr-nix-rebuild`)
+- Automatically built when running `wlr-update` (via `hooks/post-upgrade` → `wlr-nix-rebuild`)
 - Binaries installed to `~/.nix-profile/bin/` (takes precedence in PATH)
 - System dependencies (Wayland libraries, etc.) are automatically provided
 

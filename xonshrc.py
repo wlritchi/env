@@ -129,6 +129,13 @@ def _setup() -> None:
     setup_colors()
 
     # set up prompt
+    # wlr-update writes this file while update steps wait for the user
+    # (see docs/specs/2026-12-06-background-updates-design.md)
+    update_pending = (
+        Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+        / 'wlrenv/update/pending'
+    )
+
     def _prompt() -> str:
         global _  # ty: ignore[unresolved-global]  # xonsh magic variable
 
@@ -146,9 +153,17 @@ def _setup() -> None:
         if rtn_str:
             rtn_str = f'{{RED}}[{rtn_str}]'
 
+        update_str = ''
+        try:
+            if update_pending.stat().st_size > 0:
+                update_str = '{YELLOW}[wlr-update]'
+        except OSError:
+            pass
+
         rtn_formatted = '\n' + rtn_str
         return (
             rtn_formatted
+            + update_str
             + '{YELLOW}{localtime}{GREEN}{user}@{hostname}{BLUE}{cwd}{YELLOW}{curr_branch:({})}{RESET}$ '
         )
 

@@ -1,8 +1,24 @@
 #!/bin/bash
 set -euo pipefail
 
-# sync dotfiles
-"$WLR_ENV_PATH/bin/meta/wlr-sync-dotfiles"
+# Under wlr-update --auto, WLR_UPDATE_AUTO is set, and this hook must not
+# prompt or use sudo. Such a step appends a line to WLR_UPDATE_DEFER_FILE
+# instead, and the next foreground wlr-update runs this hook again.
+# See docs/specs/2026-12-06-background-updates-design.md.
+auto="${WLR_UPDATE_AUTO:-}"
+defer() {
+    wlr-warn "$*"
+    printf '%s\n' "$*" >>"$WLR_UPDATE_DEFER_FILE"
+}
+
+# sync dotfiles. Without a terminal, the sync answers each question with no
+# and fails.
+if [ -n "$auto" ]; then
+    "$WLR_ENV_PATH/bin/meta/wlr-sync-dotfiles" </dev/null \
+        || defer 'Some dotfiles need a decision from wlr-sync-dotfiles.'
+else
+    "$WLR_ENV_PATH/bin/meta/wlr-sync-dotfiles"
+fi
 
 # check gitconfig setup
 if [ ! -f ~/.gitconfig ]; then
@@ -37,7 +53,17 @@ if command -v tmux >/dev/null 2>&1; then
 fi
 
 # Rebuild Nix environment (includes niri-spacer and other Rust utilities)
-"$WLR_ENV_PATH/bin/meta/wlr-nix-rebuild"
+if [ -n "$auto" ]; then
+    nix_status=0
+    "$WLR_ENV_PATH/bin/meta/wlr-nix-rebuild" --no-sudo || nix_status=$?
+    if [ "$nix_status" -eq 75 ]; then
+        defer 'nix-darwin has changes to activate with sudo.'
+    elif [ "$nix_status" -ne 0 ]; then
+        exit "$nix_status"
+    fi
+else
+    "$WLR_ENV_PATH/bin/meta/wlr-nix-rebuild"
+fi
 
 # Neovim uses the rust-analyzer component of the rustup toolchain. Name the
 # toolchain, because a rust-toolchain.toml in the current directory changes
@@ -59,12 +85,16 @@ fi
 # One-time repair for machines upgrading from before the glibc locale fix:
 # commits before mold-unwrapped (a1411f5) shadowed Arch's localedef, which
 # may have corrupted glibc's store path and wiped the system locale archive.
-# The upgraded wlr-check-update exports the old commit; fall back to
-# ORIG_HEAD, which the ff-merge just set, for upgrades from older versions.
+# The update script exports the old commit; fall back to ORIG_HEAD, which the
+# ff-merge just set, for upgrades from older versions.
 old_commit="${WLR_UPGRADE_OLD_COMMIT:-$(git -C "$WLR_ENV_PATH" rev-parse -q --verify ORIG_HEAD || true)}"
 if [ -n "$old_commit" ] \
     && ! git -C "$WLR_ENV_PATH" cat-file -e "$old_commit:bin/meta/wlr-repair-glibc-locale" 2>/dev/null; then
-    "$WLR_ENV_PATH/bin/meta/wlr-repair-glibc-locale" --auto
+    if [ -n "$auto" ]; then
+        defer 'The glibc locale repair may need sudo.'
+    else
+        "$WLR_ENV_PATH/bin/meta/wlr-repair-glibc-locale" --auto
+    fi
 fi
 
 # Reinstall wlrenv itself so updated source is picked up even without a version bump

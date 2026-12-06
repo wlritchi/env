@@ -170,6 +170,23 @@ def test_committed_public_ref(
     assert harness.calls() == expected
 
 
+@pytest.mark.parametrize('platform', ['Linux', 'Darwin'])
+@pytest.mark.parametrize('changed', [False, True])
+def test_rebuild_no_sudo(tmp_path: Path, platform: str, changed: bool) -> None:
+    harness = Harness(tmp_path, private=False)
+    harness.env['TEST_PLATFORM'] = platform
+    harness.env['TEST_CHANGED'] = str(changed).lower()
+    result = harness.run(REBUILD, '--no-sudo')
+    activation_needed = platform == 'Darwin' and changed
+    assert result.returncode == (75 if activation_needed else 0), result.stderr
+    expected = [harness.expected_call('home-manager', ['switch'])]
+    if platform == 'Darwin':
+        expected.append(harness.expected_call('darwin-rebuild', ['build']))
+        assert not (Path(harness.directory) / 'result').is_symlink()
+    assert harness.calls() == expected
+    assert not harness.sudo_log.exists()
+
+
 @pytest.mark.parametrize('private', [False, True])
 def test_hm_forwards_subcommand(tmp_path: Path, private: bool) -> None:
     harness = Harness(tmp_path, private)

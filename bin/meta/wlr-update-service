@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: wlr-update-service
+#
+# Entry point of the wlr-update timer (machines/wlr-update.nix). Sets up the
+# environment that an interactive shell has, and runs wlr-update --auto.
+# See docs/specs/2026-12-06-background-updates-design.md.
+#
+# Dependencies: bash, env.bash
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+# systemd and launchd give a short PATH. env.bash adds the Nix profile only if
+# nix is on the PATH, so set up Nix first.
+for profile in \
+    /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh \
+    "$HOME/.nix-profile/etc/profile.d/nix.sh"; do
+    if [ -r "$profile" ]; then
+        # shellcheck source=/dev/null
+        . "$profile"
+        break
+    fi
+done
+
+# launchd starts agents in /.
+cd "$HOME"
+
+# env.bash does not run under set -eu, so source it in a new shell.
+# shellcheck disable=SC2016 # expanded by the inner shell
+exec env WLR_ENV_ONLY=1 "$BASH" --noprofile --norc -c '
+    . "$1/env.bash" </dev/null >/dev/null 2>&1
+    unset WLR_ENV_ONLY
+    exec "$1/bin/meta/wlr-update" --auto
+' _ "$repo"
