@@ -114,7 +114,9 @@ reload of the update unit itself would stop the switch. So the unit and the agen
 store path: the service is a script in the checkout, and launchd runs it with the bash of the
 home-manager profile. The systemd unit also has `X-SwitchMethod=keep-old`.
 
-`wlr-update-service` sources the Nix daemon profile, changes to `$HOME` (`darwin-rebuild build`
+`wlr-update-service` starts from a clean environment (the service manager's environment can
+hold the variables of an old shell, such as the `WLR_ENV_PATH` of a removed worktree), sets
+`WLR_ENV_PATH` to its own checkout, sources the Nix daemon profile, changes to `$HOME` (`darwin-rebuild build`
 writes `./result`), sources `env.bash` in env-only mode (`WLR_ENV_ONLY=1`) for `PATH` and the other
 variables, and runs `wlr-update --auto`.
 

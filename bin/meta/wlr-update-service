@@ -11,24 +11,32 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-# systemd and launchd give a short PATH. env.bash adds the Nix profile only if
-# nix is on the PATH, so set up Nix first.
-for profile in \
-    /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh \
-    "$HOME/.nix-profile/etc/profile.d/nix.sh"; do
-    if [ -r "$profile" ]; then
-        # shellcheck source=/dev/null
-        . "$profile"
-        break
+# The environment of the service manager can hold variables of an old shell,
+# for example a WLR_ENV_PATH of a removed worktree, which env.bash keeps. So
+# start from a clean environment with only these variables.
+keep=(HOME USER LOGNAME LANG LC_ALL TMPDIR XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS TMUX_TMPDIR)
+clean_env=(PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin WLR_ENV_PATH="$repo" WLR_ENV_ONLY=1)
+for name in "${keep[@]}"; do
+    if [ -n "${!name:-}" ]; then
+        clean_env+=("$name=${!name}")
     fi
 done
 
 # launchd starts agents in /.
 cd "$HOME"
 
-# env.bash does not run under set -eu, so source it in a new shell.
+# env.bash adds the Nix profile only if nix is on the PATH, so set up Nix
+# first. env.bash does not run under set -eu, so source it in a new shell.
 # shellcheck disable=SC2016 # expanded by the inner shell
-exec env WLR_ENV_ONLY=1 "$BASH" --noprofile --norc -c '
+exec env -i "${clean_env[@]}" "$BASH" --noprofile --norc -c '
+    for profile in \
+        /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh \
+        "$HOME/.nix-profile/etc/profile.d/nix.sh"; do
+        if [ -r "$profile" ]; then
+            . "$profile"
+            break
+        fi
+    done
     . "$1/env.bash" </dev/null >/dev/null 2>&1
     unset WLR_ENV_ONLY
     exec "$1/bin/meta/wlr-update" --auto

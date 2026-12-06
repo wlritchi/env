@@ -416,3 +416,14 @@ def test_auto_skips_while_another_update_runs(tmp_path: Path) -> None:
     (lock / 'pid').write_text('999999999\n')
     assert checkout.update('--auto').returncode == 0, checkout.log()
     assert checkout.head() != original
+
+
+def test_missing_checkout_is_a_failure(tmp_path: Path) -> None:
+    checkout = Checkout(tmp_path)
+    checkout.env['WLR_ENV_PATH'] = str(tmp_path / 'removed worktree')
+
+    assert checkout.update('--auto').returncode == 1
+    assert checkout.pending() == [
+        f'failed: cannot read the commit of {tmp_path / "removed worktree"}'
+    ]
+    assert not (checkout.state / 'applied').exists()

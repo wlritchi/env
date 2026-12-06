@@ -107,17 +107,13 @@ fail() {
 
 # Prints the HEADs of the public repo and the private overlay ("-" if there is none).
 heads() {
-    local private=-
+    local public private=-
+    public="$(git -C "$WLR_ENV_PATH" rev-parse HEAD)" || return 1
     if [ -d "$PRIVATE_ENV_PATH" ]; then
         private="$(git -C "$PRIVATE_ENV_PATH" rev-parse HEAD 2>/dev/null || echo -)"
     fi
-    printf '%s %s\n' "$(git -C "$WLR_ENV_PATH" rev-parse HEAD)" "$private"
+    printf '%s %s\n' "$public" "$private"
 }
-
-# On the first run, take the current commits as applied.
-if ! [ -s "$applied_file" ]; then
-    heads >"$applied_file"
-fi
 
 write_pending() {
     local tmp="$state_dir/pending.tmp" item
@@ -153,6 +149,15 @@ finish() {
     wlr-good 'update complete'
     exit 0
 }
+
+if ! start_heads="$(heads)"; then
+    fail "cannot read the commit of $WLR_ENV_PATH"
+    finish
+fi
+# On the first run, take the current commits as applied.
+if ! [ -s "$applied_file" ]; then
+    echo "$start_heads" >"$applied_file"
+fi
 
 online=y
 if ! curl -q 1.1.1.1 >/dev/null 2>&1; then
@@ -343,7 +348,10 @@ run_post_upgrade() {
     rm -f "$defer_file"
 }
 
-current="$(heads)"
+if ! current="$(heads)"; then
+    fail "cannot read the commit of $WLR_ENV_PATH"
+    finish
+fi
 applied="$(cat "$applied_file")"
 if [ "$current" != "$applied" ]; then
     if [ -n "$auto" ] && [ -s "$deferred_file" ] && [ "$(head -n 1 "$deferred_file")" = "$current" ]; then
