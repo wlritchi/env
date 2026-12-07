@@ -92,12 +92,12 @@ keybind = super+shift+alt+w=unbind
 # one. For Ctrl-I, Ctrl-M and Ctrl-[, Ghostty sends CSI u sequences. These
 # bindings send the C0 bytes (tab, return, escape), which all programs
 # understand.
-# The triggers use physical key codes (key_h, not h), because the firmware
-# sends US QWERTY key codes whatever the macOS layout is.
-keybind = ctrl+key_h=text:\x08
-keybind = ctrl+key_i=text:\x09
-keybind = ctrl+key_m=text:\x0d
-keybind = ctrl+bracket_left=text:\x1b
+# The triggers are characters, not physical keys, because the menu matches
+# characters and the internal keyboard does not use the US QWERTY layout.
+keybind = ctrl+h=text:\x08
+keybind = ctrl+i=text:\x09
+keybind = ctrl+m=text:\x0d
+keybind = ctrl+[=text:\x1b
 
 # Copy and paste as in Linux terminals. Without a selection, Ctrl-Shift-C goes
 # to the terminal.

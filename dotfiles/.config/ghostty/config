@@ -19,9 +19,7 @@ copy-on-select = clipboard
 quit-after-last-window-closed = true
 
 # Moonlander firmware sends Ctrl as right Cmd on macOS. This file (macOS only)
-# turns right Cmd back into Ctrl. Use ~/ and not a relative
-# path: this config is a symlink into the repo, and the other file is not
-# next to its target.
+# turns right Cmd back into Ctrl.
 config-file = ?~/.config/ghostty/macos-ctrl-keys
 
 # === WINDOWNAV keybinds ===
