@@ -72,6 +72,10 @@
           {
             "command": "\"$HOME/.wlrenv/bin/tmux/wlr-tmux-env\" claude-session-start",
             "type": "command"
+          },
+          {
+            "command": "\"$HOME/.wlrenv/bin/ssh/wlr-fwd\" claude-session-start",
+            "type": "command"
           }
         ]
       }

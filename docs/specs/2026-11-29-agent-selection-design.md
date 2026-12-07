@@ -55,12 +55,13 @@ tmux hooks run `wlr-fwd select`:
   client remains. Clients of dead mosh sessions have old activity times, so they do not win.
 
 An `sshx` session is also a candidate: a plain `sshx` shell (without tmux), or a remote command
-that `sshx` runs, for example `hyperspace attach` with `[attach] ssh = "sshx"`. Such a session
+that `sshx` runs, for example `hyperspace attach` with `[attach] ssh = "sshx"` (hyperspace client
+0.19.0 and later; older clients run `ssh` and the attach does not register). Such a session
 does not need a tmux client. A Claude Code job, for example, runs in the Claude Code daemon of the
-remote machine, and the attach only copies terminal bytes. The daemon uses the fixed paths and
-the selection, as tmux panes do. The remote command registers the session when it starts and
-removes the registration when it ends. The command runs in a subshell, so this also occurs after
-an `exec` in the command.
+remote machine, and the attach only copies terminal bytes. The sessions of the daemon use the
+fixed paths and the selection (see "Claude Code sessions"). The remote command registers the
+session when it starts and removes the registration when it ends. The command runs in a subshell,
+so this also occurs after an `exec` in the command.
 
 `wlr-fwd session-start` also starts a watcher for the session. Every few seconds (`WLR_FWD_WATCH_INTERVAL`, default 3), the watcher:
 
@@ -128,6 +129,22 @@ The hook decides between local and remote from the selected client (`wlr-fwd kin
 - Remote without a terminal (for example an agent in a tmux pane): sign without the hook dialog,
   and print a note. The forwarding agent's confirmation and the touch still apply.
 - None: fail at once with a message.
+
+### Claude Code sessions
+
+The Claude Code daemon keeps the environment of the shell that started it, and gives it to each
+background session without `SSH_CONNECTION`, `SSH_TTY`, or `TMUX`. When a plain `sshx` shell
+starts the daemon, the sessions thus keep the forwarded agent of that one connection, while
+`wlr-fwd kind`, and with it the commit hook, follows the selection. The commit hook can then ask on
+one machine, and the ssh-agent on another. Also, the agent goes away when the connection closes.
+
+A SessionStart hook (`wlr-fwd claude-session-start`, in `dotfiles/.claude/settings.json`) writes
+exports to `CLAUDE_ENV_FILE`, which Claude Code sources before each Bash command: `SSH_AUTH_SOCK`
+is `ssh-agent.sock` and `SSH_SK_HELPER` is `wlr-sk-helper`, as in tmux panes. If the session has no
+`SSH_ASKPASS`, the hook takes the one of the service manager (environment.d), so that
+`wlr-ssh-add` can ask for a passphrase. A session in a plain ssh shell (with `SSH_CONNECTION` and
+without `TMUX`) keeps the agent of its connection, because `wlr-fwd kind` also uses that
+connection for it.
 
 ### One tmux server, started cleanly
 

@@ -31,6 +31,8 @@ set -euo pipefail
 #   wlr-fwd gpg-forward-socket HOST  print the pass-fwd socket that sshx forwards to HOST
 #   wlr-fwd tmux-setup [--socket PATH]
 #                                    set the tmux global environment and select
+#   wlr-fwd claude-session-start     SessionStart hook of Claude Code: make each Bash command of
+#                                    the session use the agents of the selected client
 #
 # WLR_FWD_DIR overrides the state directory. WLR_FWD_WATCH_INTERVAL sets the seconds between two
 # checks of a session watcher (default 3). WLR_FWD_LOCAL_SSH, WLR_FWD_LOCAL_SSH_FWD, and
@@ -710,6 +712,45 @@ cmd_tmux_setup() {
     link_gnupg_fwd
 }
 
+cmd_ensure() {
+    ensure_dir
+    link_ssh_dir
+    if [ ! -L "$dir/ssh-agent.sock" ] || [ ! -L "$dir/ssh-agent-fwd.sock" ] || [ ! -L "$dir/gpg-agent.sock" ]; then
+        cmd_select
+    else
+        refresh_identities
+    fi
+    link_gnupg_fwd
+}
+
+# A background session of Claude Code has the SSH_AUTH_SOCK of the shell that started the Claude
+# Code daemon, but not its SSH_CONNECTION or TMUX. So `wlr-fwd kind`, and with it the commit hook,
+# follows the selected client, but the agent stays that of the daemon's shell. Point the session
+# at the links, as tmux-setup does for panes. A session in a plain ssh shell keeps the agent of
+# its connection, as `kind` does for it. A session that did not start in the graphical session
+# has no SSH_ASKPASS, so wlr-ssh-add could not ask for a passphrase. Take SSH_ASKPASS from the
+# service manager (environment.d) instead.
+cmd_claude_session_start() {
+    local file="${CLAUDE_ENV_FILE:-}" askpass='' marker='# wlr-fwd agents'
+    [ -n "$file" ] || return 0
+    caller_is_plain_ssh && return 0
+    # SessionStart also runs on resume and compaction, with the same file.
+    grep -qxF -- "$marker" "$file" 2>/dev/null && return 0
+    # The output of the hook goes into the context of the session.
+    cmd_ensure >/dev/null
+    if [ -z "${SSH_ASKPASS:-}" ] && [ "$(uname)" != Darwin ] && command -v systemctl >/dev/null 2>&1; then
+        askpass="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^SSH_ASKPASS=//p')"
+    fi
+    {
+        printf '%s\n' "$marker"
+        printf 'export SSH_AUTH_SOCK=%q\n' "$dir/ssh-agent.sock"
+        printf 'export SSH_SK_HELPER=%q\n' "$script_dir/wlr-sk-helper"
+        if [ -n "$askpass" ]; then
+            printf 'export SSH_ASKPASS=%q\n' "$askpass"
+        fi
+    } >>"$file"
+}
+
 command="${1:-}"
 [ $# -gt 0 ] && shift
 case "$command" in
@@ -717,14 +758,7 @@ case "$command" in
         printf '%s\n' "$dir"
         ;;
     ensure)
-        ensure_dir
-        link_ssh_dir
-        if [ ! -L "$dir/ssh-agent.sock" ] || [ ! -L "$dir/ssh-agent-fwd.sock" ] || [ ! -L "$dir/gpg-agent.sock" ]; then
-            cmd_select
-        else
-            refresh_identities
-        fi
-        link_gnupg_fwd
+        cmd_ensure
         ;;
     select)
         cmd_select "$@"
@@ -768,6 +802,9 @@ case "$command" in
         ;;
     tmux-setup)
         cmd_tmux_setup "$@"
+        ;;
+    claude-session-start)
+        cmd_claude_session_start
         ;;
     *)
         sed -n '/^# Usage:/,/^# Dependencies:/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2

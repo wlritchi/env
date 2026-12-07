@@ -8,6 +8,9 @@ memory notes) at session start. This file adds what is specific to my machines a
 
 ## Signing
 
+A signed commit can wait for me to confirm it and touch my YubiKey on the machine that I am at.
+Let it wait: do not stop a signing commit because it takes long.
+
 If a git commit fails due to SSH key passphrase issues (e.g., "incorrect passphrase supplied to
 decrypt private key" or Yubikey not present), handle it as follows:
 

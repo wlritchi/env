@@ -804,5 +804,116 @@ def test_refuses_state_directory_of_another_owner(
     assert "not a directory that this user owns" in result.stderr
 
 
+@pytest.fixture
+def fake_systemctl(tmp_path: Path) -> dict[str, str]:
+    """A systemctl whose service manager has SSH_ASKPASS, as environment.d sets it."""
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    systemctl = bin_dir / "systemctl"
+    systemctl.write_text(
+        "#!/bin/sh\n"
+        '[ "$*" = "--user show-environment" ] || exit 1\n'
+        "echo DISPLAY=:0\n"
+        "echo SSH_ASKPASS=/nix/store/x-wlr-ssh-askpass\n"
+    )
+    systemctl.chmod(0o755)
+    return {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+
+def claude_env(env_file: Path, *names: str) -> list[str]:
+    """Return the values of NAMES in a shell that sources ENV_FILE, as a Claude Code Bash command does."""
+    script = f'. "{env_file}"; ' + "; ".join(
+        f'printf "%s\\n" "${{{name}:-}}"' for name in names
+    )
+    return subprocess.run(  # noqa: S603
+        ["bash", "--noprofile", "--norc", "-c", script],  # noqa: S607
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+
+
+def test_claude_session_start_points_a_background_session_at_the_selection(
+    env: dict[str, str],
+    sockets: Sockets,
+    tmp_path: Path,
+    fake_systemctl: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SSH_ASKPASS", raising=False)
+    daemon_agent = sockets.make("daemon-agent")
+    agent = sockets.make("remote-agent")
+    env_file = tmp_path / "claude-env"
+    session = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    try:
+        fwd(
+            "session-start",
+            str(session.pid),
+            extra={
+                "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
+                "SSH_AUTH_SOCK": str(agent),
+            },
+        )
+        # A background session keeps the agent of the shell that started the daemon, without
+        # SSH_CONNECTION. Resume and compaction run the hook again.
+        for _ in range(2):
+            out = fwd(
+                "claude-session-start",
+                extra={
+                    "CLAUDE_ENV_FILE": str(env_file),
+                    "SSH_AUTH_SOCK": str(daemon_agent),
+                    **fake_systemctl,
+                },
+            )
+            assert out == ""
+        link = Path(env["WLR_FWD_DIR"]) / "ssh-agent.sock"
+        assert claude_env(
+            env_file, "SSH_AUTH_SOCK", "SSH_SK_HELPER", "SSH_ASKPASS"
+        ) == [
+            str(link),
+            str(SK_HELPER),
+            "/nix/store/x-wlr-ssh-askpass",
+        ]
+        assert env_file.read_text().count("SSH_AUTH_SOCK") == 1
+        assert os.readlink(link) == str(agent)
+    finally:
+        session.kill()
+        session.wait()
+
+
+def test_claude_session_start_keeps_a_set_askpass(
+    env: dict[str, str], tmp_path: Path, fake_systemctl: dict[str, str]
+) -> None:
+    env_file = tmp_path / "claude-env"
+    fwd(
+        "claude-session-start",
+        extra={
+            "CLAUDE_ENV_FILE": str(env_file),
+            "SSH_ASKPASS": "/usr/bin/own-askpass",
+            **fake_systemctl,
+        },
+    )
+    assert "SSH_ASKPASS" not in env_file.read_text()
+    assert claude_env(env_file, "SSH_AUTH_SOCK") == [
+        str(Path(env["WLR_FWD_DIR"]) / "ssh-agent.sock")
+    ]
+    assert state(env, "ssh-agent.sock") == env["WLR_FWD_LOCAL_SSH"]
+
+
+def test_claude_session_start_leaves_a_plain_ssh_session_alone(
+    env: dict[str, str], sockets: Sockets, tmp_path: Path
+) -> None:
+    env_file = tmp_path / "claude-env"
+    fwd(
+        "claude-session-start",
+        extra={
+            "CLAUDE_ENV_FILE": str(env_file),
+            "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
+            "SSH_AUTH_SOCK": str(sockets.make("connection-agent")),
+        },
+    )
+    assert not env_file.exists()
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))
