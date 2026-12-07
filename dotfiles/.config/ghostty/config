@@ -18,8 +18,8 @@ confirm-close-surface = false
 copy-on-select = clipboard
 quit-after-last-window-closed = true
 
-# Moonlander firmware converts most Ctrl chords to Cmd on macOS. This file
-# (macOS only) turns them back into Ctrl input. Use ~/ and not a relative
+# Moonlander firmware sends Ctrl as right Cmd on macOS. This file (macOS only)
+# turns right Cmd back into Ctrl. Use ~/ and not a relative
 # path: this config is a symlink into the repo, and the other file is not
 # next to its target.
 config-file = ?~/.config/ghostty/macos-ctrl-keys

@@ -1,76 +1,105 @@
 # On macOS, the Moonlander firmware (github.com/wlritchi/qmk_firmware,
-# keymaps/wlr-dvorakish) sends most Ctrl chords as Cmd chords, so that GUI
-# shortcuts work. In the terminal, send the Ctrl input again. Each sequence is
-# the one that Ghostty itself sends for the Ctrl chord, except Ctrl-I, Ctrl-M
-# and Ctrl-[. For these, Ghostty sends CSI u sequences, and this file sends the
-# C0 bytes (tab, return, escape), which all programs understand.
-#
-# Not bound here:
-#   - Ctrl-C: the firmware sends Ctrl-C and then Cmd-C.
-#   - Ctrl-D: the firmware always sends Ctrl-D.
-#
-# The triggers use physical key codes (key_a, not a), because the firmware
+# keymaps/wlr-dvorakish) sends Ctrl as right Cmd, so that GUI shortcuts work.
+# In the terminal, right Cmd is Ctrl again.
+key-remap = right_super=ctrl
+
+# macOS finds menu shortcuts before Ghostty applies key-remap, so a Cmd menu
+# shortcut also catches the Ctrl chord. Remove the default Cmd bindings. Ghostty
+# then removes their menu shortcuts too. The defaults that need Ctrl and Cmd
+# together (resize_split, equalize_splits, toggle_fullscreen, write_screen_file)
+# stay, because a Ctrl chord alone cannot match them.
+# Defaults from Ghostty 1.3.1 (src/config/Config.zig, Keybinds.init).
+
+# Cmd
+keybind = super+,=unbind
+keybind = super+==unbind
+keybind = super+plus=unbind
+keybind = super+-=unbind
+keybind = super+0=unbind
+keybind = super+1=unbind
+keybind = super+2=unbind
+keybind = super+3=unbind
+keybind = super+4=unbind
+keybind = super+5=unbind
+keybind = super+6=unbind
+keybind = super+7=unbind
+keybind = super+8=unbind
+keybind = super+9=unbind
+keybind = super+digit_1=unbind
+keybind = super+digit_2=unbind
+keybind = super+digit_3=unbind
+keybind = super+digit_4=unbind
+keybind = super+digit_5=unbind
+keybind = super+digit_6=unbind
+keybind = super+digit_7=unbind
+keybind = super+digit_8=unbind
+keybind = super+[=unbind
+keybind = super+]=unbind
+keybind = super+a=unbind
+keybind = super+c=unbind
+keybind = super+d=unbind
+keybind = super+e=unbind
+keybind = super+f=unbind
+keybind = super+g=unbind
+keybind = super+j=unbind
+keybind = super+k=unbind
+keybind = super+n=unbind
+keybind = super+q=unbind
+keybind = super+t=unbind
+keybind = super+v=unbind
+keybind = super+w=unbind
+keybind = super+z=unbind
+keybind = super+enter=unbind
+keybind = super+backspace=unbind
+keybind = super+home=unbind
+keybind = super+end=unbind
+keybind = super+page_up=unbind
+keybind = super+page_down=unbind
+keybind = super+arrow_up=unbind
+keybind = super+arrow_down=unbind
+keybind = super+arrow_left=unbind
+keybind = super+arrow_right=unbind
+
+# Cmd-Shift
+keybind = super+shift+,=unbind
+keybind = super+shift+[=unbind
+keybind = super+shift+]=unbind
+keybind = super+shift+d=unbind
+keybind = super+shift+f=unbind
+keybind = super+shift+g=unbind
+keybind = super+shift+j=unbind
+keybind = super+shift+p=unbind
+keybind = super+shift+t=unbind
+keybind = super+shift+v=unbind
+keybind = super+shift+w=unbind
+keybind = super+shift+z=unbind
+keybind = super+shift+enter=unbind
+keybind = super+shift+arrow_up=unbind
+keybind = super+shift+arrow_down=unbind
+
+# Cmd-Option and Cmd-Shift-Option
+keybind = super+alt+i=unbind
+keybind = super+alt+w=unbind
+keybind = super+alt+arrow_up=unbind
+keybind = super+alt+arrow_down=unbind
+keybind = super+alt+arrow_left=unbind
+keybind = super+alt+arrow_right=unbind
+keybind = super+shift+alt+j=unbind
+keybind = super+shift+alt+w=unbind
+
+# Hide (Cmd-H) and Minimize (Cmd-M) have menu shortcuts that no keybind sets.
+# A binding on the Ctrl chord runs before the menu, so Ctrl-H and Ctrl-M need
+# one. For Ctrl-I, Ctrl-M and Ctrl-[, Ghostty sends CSI u sequences. These
+# bindings send the C0 bytes (tab, return, escape), which all programs
+# understand.
+# The triggers use physical key codes (key_h, not h), because the firmware
 # sends US QWERTY key codes whatever the macOS layout is.
+keybind = ctrl+key_h=text:\x08
+keybind = ctrl+key_i=text:\x09
+keybind = ctrl+key_m=text:\x0d
+keybind = ctrl+bracket_left=text:\x1b
 
-# Letters
-keybind = cmd+key_a=text:\x01
-keybind = cmd+key_b=text:\x02
-keybind = cmd+key_d=text:\x04
-keybind = cmd+key_e=text:\x05
-keybind = cmd+key_f=text:\x06
-keybind = cmd+key_g=text:\x07
-keybind = cmd+key_h=text:\x08
-keybind = cmd+key_i=text:\x09
-keybind = cmd+key_j=text:\x0a
-keybind = cmd+key_k=text:\x0b
-keybind = cmd+key_l=text:\x0c
-keybind = cmd+key_m=text:\x0d
-keybind = cmd+key_n=text:\x0e
-keybind = cmd+key_o=text:\x0f
-keybind = cmd+key_p=text:\x10
-keybind = cmd+key_q=text:\x11
-keybind = cmd+key_r=text:\x12
-keybind = cmd+key_s=text:\x13
-keybind = cmd+key_t=text:\x14
-keybind = cmd+key_u=text:\x15
-keybind = cmd+key_v=text:\x16
-keybind = cmd+key_w=text:\x17
-keybind = cmd+key_x=text:\x18
-keybind = cmd+key_y=text:\x19
-keybind = cmd+key_z=text:\x1a
-
-# Punctuation
-keybind = cmd+bracket_left=text:\x1b
-keybind = cmd+backslash=text:\x1c
-keybind = cmd+bracket_right=text:\x1d
-keybind = cmd+slash=text:\x1f
-# Ctrl-_ (the firmware sends Shift+minus for _)
-keybind = cmd+shift+minus=text:\x1f
-
-# Arrows
-keybind = cmd+arrow_up=text:\x1b[1;5A
-keybind = cmd+arrow_down=text:\x1b[1;5B
-keybind = cmd+arrow_right=text:\x1b[1;5C
-keybind = cmd+arrow_left=text:\x1b[1;5D
-keybind = cmd+shift+arrow_up=text:\x1b[1;6A
-keybind = cmd+shift+arrow_down=text:\x1b[1;6B
-keybind = cmd+shift+arrow_right=text:\x1b[1;6C
-keybind = cmd+shift+arrow_left=text:\x1b[1;6D
-
-# Home, End, Page Up, Page Down
-keybind = cmd+home=text:\x1b[1;5H
-keybind = cmd+end=text:\x1b[1;5F
-keybind = cmd+page_up=text:\x1b[5;5~
-keybind = cmd+page_down=text:\x1b[6;5~
-keybind = cmd+shift+page_up=text:\x1b[5;6~
-keybind = cmd+shift+page_down=text:\x1b[6;6~
-
-# Editing keys
-keybind = cmd+delete=text:\x1b[3;5~
-keybind = cmd+backspace=text:\x08
-keybind = cmd+enter=text:\x1b[27;5;13~
-
-# Cmd-V no longer pastes, so use Ctrl-Shift-V and Ctrl-Shift-C (sent as
-# Cmd-Shift-V and Cmd-Shift-C), as in Linux terminals.
-keybind = cmd+shift+key_v=paste_from_clipboard
-keybind = cmd+shift+key_c=copy_to_clipboard
+# Copy and paste as in Linux terminals. Without a selection, Ctrl-Shift-C goes
+# to the terminal.
+keybind = performable:ctrl+shift+c=copy_to_clipboard
+keybind = performable:ctrl+shift+v=paste_from_clipboard
