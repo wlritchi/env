@@ -505,3 +505,51 @@ def test_sync_fails_on_regular_file_with_other_content(world: World) -> None:
     assert result.returncode == 1
     assert not live.is_symlink()
     assert live.read_text() == 'edited\n'
+
+
+def test_sync_relinks_from_render_after_patch_removed(world: World) -> None:
+    (world.public / f'patches/host/{HOST}/.testrc.patch').unlink()
+    world.sync()
+    assert (
+        world.live('.testrc').resolve() == (world.public / 'dotfiles/.testrc').resolve()
+    )
+    assert not world.rendered('.testrc').exists()
+    assert not world.reference('.testrc').exists()
+
+
+def test_sync_relinks_from_base_after_patch_added(world: World) -> None:
+    (world.public / f'patches/host/{HOST}/.plainrc.patch').write_bytes(
+        rd.unified(b'x\ny\n', b'x\nY\n', 'dotfiles/.plainrc')
+    )
+    world.sync()
+    rendered = world.rendered('.plainrc')
+    assert world.live('.plainrc').resolve() == rendered.resolve()
+    assert rendered.read_text() == 'x\nY\n'
+
+
+def test_sync_keeps_edited_render_after_patch_removed(world: World) -> None:
+    rendered = world.rendered('.testrc')
+    rendered.write_text(rendered.read_text() + 'm\n')
+    (world.public / f'patches/host/{HOST}/.testrc.patch').unlink()
+    result = world.sync_result()
+    assert result.returncode == 1
+    assert 'Failed to sync 1 file(s)' in result.stdout
+    assert world.live('.testrc').resolve() == rendered.resolve()
+    assert rendered.read_text().endswith('l\nm\n')
+
+
+@pytest.mark.parametrize('world', [True], indirect=True)
+def test_sync_relinks_when_patch_moves_to_private(world: World) -> None:
+    assert world.private is not None
+    patch = world.public / f'patches/host/{HOST}/.testrc.patch'
+    private_patch = world.private / f'patches/host/{HOST}/.testrc.patch'
+    private_patch.parent.mkdir(parents=True)
+    private_patch.write_bytes(
+        rd.unified(b'a\nb\nc\n', b'a\nb2\nc\n', 'dotfiles/.testrc')
+    )
+    patch.unlink()
+    world.sync()
+    private_rendered = world.rendered('.testrc', world.private)
+    assert world.live('.testrc').resolve() == private_rendered.resolve()
+    assert private_rendered.read_text().startswith('a\nb2\nc\n')
+    assert not world.rendered('.testrc').exists()

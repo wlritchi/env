@@ -18,8 +18,9 @@ set -euo pipefail
 # edited, or a link to a file with other content) is answered no, so the
 # hook never discards local changes. Those files are left as they are and
 # the hook fails with a reminder to run wlr-sync-dotfiles by hand. A link
-# that is dangling, or that points to a file with the same content, is
-# updated without a prompt.
+# is updated without a prompt if it is dangling, if it points to a file
+# with the same content, or if it points to a base file in a repo or to a
+# render without local edits (for example when a patch is added or removed).
 
 root="$(realpath "$(git rev-parse --show-toplevel)")"
 public="${WLR_ENV_PATH:-$HOME/.wlrenv}"

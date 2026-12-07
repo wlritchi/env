@@ -58,7 +58,9 @@ HAS_PRIVATE=false
 
 print_diff() {
     if command -v delta >/dev/null 2>&1; then
-        delta "$@" || true
+        # Do not use a pager. The pager reads keys from /dev/tty and blocks
+        # when the diff is longer than the terminal. A git hook cannot answer it.
+        delta --paging never "$@" || true
     else
         diff "$@" || true
     fi
@@ -278,6 +280,34 @@ render_file() {
     echo "$final"
 }
 
+# Succeed if $1 (a resolved path) is a file that the repos keep: a base file
+# in dotfiles/, or a render that is identical to its reference. Content in
+# such a file is in a repo, so a link that moves away from it loses nothing.
+is_repo_owned() {
+    local root
+    for root in "${repo_real_roots[@]}"; do
+        case "$1" in
+            "$root"/dotfiles/*) return 0 ;;
+            "$root"/rendered/*)
+                [ -f "$1.reference" ] && cmp -s "$1" "$1.reference"
+                return
+                ;;
+        esac
+    done
+    return 1
+}
+
+# Succeed if $1 (a resolved path) is a render in one of the repos.
+is_rendered() {
+    local root
+    for root in "${repo_real_roots[@]}"; do
+        case "$1" in
+            "$root"/rendered/*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
 link_file() {
     local rendered_raw
     if ! rendered_raw="$(render_file "$1")"; then
@@ -286,9 +316,9 @@ link_file() {
     fi
     local rendered
     rendered="$(realpath "$rendered_raw")"
-    # Do not ask when a relink loses nothing: a dangling link, or a target with
-    # the same content. A declined prompt returns 1, so the caller counts the
-    # file as failed.
+    # Do not ask when a relink loses nothing: a dangling link, a target with
+    # the same content, or a target that is a base file or an unedited render.
+    # A declined prompt returns 1, so the caller counts the file as failed.
     if [ -L "$HOME/$1" ]; then
         if ! [ -e "$HOME/$1" ]; then
             ln -sf "$rendered" "$HOME/$1"
@@ -298,6 +328,15 @@ link_file() {
         if [ "$rendered" != "$actual_target" ]; then
             if cmp -s "$HOME/$1" "$rendered"; then
                 ln -sf "$rendered" "$HOME/$1"
+                return
+            fi
+            if is_repo_owned "$actual_target"; then
+                ln -sf "$rendered" "$HOME/$1"
+                # No patch makes the old render now, so delete it with its
+                # reference.
+                if is_rendered "$actual_target"; then
+                    rm -f "$actual_target" "$actual_target.reference"
+                fi
                 return
             fi
             print_diff "$HOME/$1" "$rendered"
@@ -375,6 +414,11 @@ for repo_root in "${repo_roots[@]}"; do
     fi
     scan_scope "$repo_root" ""
 done
+
+repo_real_roots=("$(realpath "$WLR_ENV_PATH")")
+if $HAS_PRIVATE; then
+    repo_real_roots+=("$(realpath "$PRIVATE_ENV_PATH")")
+fi
 
 if [ -n "$RESOLVE_ONLY" ]; then
     printf 'env\t%s\t%s\n' "$HOSTNAME" "$UNAME_VAL"
