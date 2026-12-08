@@ -229,6 +229,20 @@ def _setup() -> None:
         if which('moshx'):
             XSH.aliases['mosh'] = 'moshx'
 
+        # A bare `claude` starts a Hyperspace background session in the current
+        # directory, with the launcher's Claude Code options, and attaches to
+        # it. With arguments (`-p`, `--resume`, `mcp`, ...), it runs claude.
+        # This is only an alias, so scripts still get claude itself.
+        if which('hyperspace'):
+
+            @XSH.aliases.return_command
+            def _claude(args: list[str]) -> list[str]:
+                if args:
+                    return ['claude', *args]
+                return ['hyperspace', 'attach', '--new', '--workspace', os.getcwd()]
+
+            XSH.aliases['claude'] = _claude
+
         # xonsh-only, workaround for lack of ergonomic "time" builtin
         if which('timex'):
             XSH.aliases['time'] = 'timex'
