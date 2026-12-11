@@ -27,7 +27,7 @@
     # prefixes): `nix flake update` alone keeps the tag, so wlr-update-locks
     # moves it to the newest release first.
     hyperspace = {
-      url = "github:wlritchi/hyperspace/0.20.0";
+      url = "github:wlritchi/hyperspace/0.25.0";
       flake = false;
     };
     nix-darwin = {
@@ -37,7 +37,7 @@
     # A release tag: `nix flake update` alone keeps the tag, so
     # wlr-update-locks moves it to the newest release first.
     subspace = {
-      url = "github:wlritchi/subspace/1.9.0";
+      url = "github:wlritchi/subspace/1.11.0";
       flake = false;
     };
     try = {
