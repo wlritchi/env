@@ -28,12 +28,14 @@ jq -r --argjson max "$max_note_length" '
     # sequences of this filter go to the terminal.
     def clean: tostring | gsub("[\u0000-\u001f\u007f-\u009f]"; "");
 
+    # The colours of `hyperspace attach`: blue when the agent works or waits
+    # for an event, yellow when it needs the user, green when it is idle.
     .status // empty
     | (.status) as $status
     | {
         working: "8AADF4",
-        waiting: "EED49F",
-        ready: (if .reason == "asked" then "F5A97F" else "A6DA95" end),
+        waiting: "8AADF4",
+        ready: (if .reason == "idle" then "A6DA95" else "EED49F" end),
         done: "939AB7"
       }[$status] as $color
     | ([$status, .reason, .wake] | map(select(. != null) | clean) | join(":")) as $label
