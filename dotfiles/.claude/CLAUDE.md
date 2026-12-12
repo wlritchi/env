@@ -28,17 +28,20 @@ make signing available.
 
 ## Commit messages
 
-### Linux kernel patches (in-tree or otherwise)
+### Attribution
 
-When committing Linux kernel patches, use the kernel's style for your attribution line, in place of
-any `Co-Authored-By:` line the harness asks for:
+Some projects, including many large FOSS projects, have an LLM or attribution policy that prefers
+or requires the use of `Assisted-by:` in place of `Co-Authored-By:`. Check for such a policy, and
+if one exists, follow the format it requests instead of the `Co-Authored-By:` line the harness asks
+for. Never add a `Signed-off-by:` line for yourself; only a human can certify that.
+
+In particular, for Linux kernel patches, even out-of-tree, use this format:
 
 ```
-Assisted-by: Claude:your-model-id
+Assisted-by: your-tool-family:your-model-id
 ```
 
-For example, `Assisted-by: Claude:claude-opus-5-5`. Do NOT add a `Signed-off-by:` line for
-yourself; only the human submitter can certify the Developer Certificate of Origin.
+For example, `Assisted-by: Claude:claude-opus-5-5` or `Assisted-by: Antigravity:gemini-4-neon`.
 
 # Worktrees
 
