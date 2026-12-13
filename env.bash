@@ -323,9 +323,31 @@ if [ -d "$HOME/.wlrenv-private/bin" ]; then
 fi
 
 
+# Make FNM_MULTISHELL_PATH match the fnm multishell in PATH, or unset it and return 1 if PATH has
+# none. In a Claude Code background session, PATH comes from the shell snapshot and
+# FNM_MULTISHELL_PATH comes from the daemon. They can name different multishells. Then `fnm use`
+# changes a multishell that is not in PATH and prints a warning.
+__wlr_fnm_sync_multishell() {
+    case ":$PATH:" in
+        *":${FNM_MULTISHELL_PATH:-/nonexistent}/bin:"*) return 0 ;;
+    esac
+    local entry entries
+    IFS=: read -ra entries <<< "$PATH"
+    for entry in "${entries[@]}"; do
+        case "$entry" in
+            */fnm_multishells/*/bin)
+                export FNM_MULTISHELL_PATH="${entry%/bin}"
+                return 0
+                ;;
+        esac
+    done
+    unset FNM_MULTISHELL_PATH
+    return 1
+}
+
 # set up fnm
 if command -v fnm >/dev/null 2>&1; then
-    if [ -n "$FNM_MULTISHELL_PATH" ]; then
+    if __wlr_fnm_sync_multishell; then
         # fnm already set up, we could replace it but Claude Code will clobber our path with the old one and break things
         # so just use the old multishell
         fnm use --silent-if-unchanged
@@ -505,7 +527,7 @@ if [ -z "$INTELLIJ_ENVIRONMENT_READER" ] && [ -z "$VSCODE_RESOLVING_ENVIRONMENT"
         else
             pushd -- "$1" >/dev/null || return
         fi
-        [ -z "$FNM_MULTISHELL_PATH" ] || fnm use --silent-if-unchanged
+        if __wlr_fnm_sync_multishell; then fnm use --silent-if-unchanged; fi
     }
 else
     # The status is that of cd, not of the fnm check.
@@ -513,7 +535,7 @@ else
         if [ $# -gt 0 ]; then
             builtin cd "$@" || return
         fi
-        [ -z "$FNM_MULTISHELL_PATH" ] || fnm use --silent-if-unchanged
+        if __wlr_fnm_sync_multishell; then fnm use --silent-if-unchanged; fi
     }
 fi
 alias cd='__cd'
