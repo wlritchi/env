@@ -173,6 +173,41 @@ def test_mosh_client_gets_no_agent(env: dict[str, str]) -> None:
         session.wait()
 
 
+def test_mosh_client_uses_an_ssh_forward_from_the_same_address(
+    env: dict[str, str], sockets: Sockets
+) -> None:
+    agent = sockets.make("forwarded")
+    ssh_session = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    mosh = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    stranger = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    try:
+        start_session(ssh_session.pid, agent, client="1.2.3.4 1")
+        fwd(
+            "session-start",
+            str(mosh.pid),
+            extra={"SSH_CONNECTION": "1.2.3.4 2 5.6.7.8 22", "WLR_FWD_KIND": "none"},
+        )
+        assert selected(env) == str(mosh.pid)
+        assert state(env, "ssh-agent.sock") == str(agent)
+        assert fwd("kind", extra={"TMUX": "x"}) == "remote"
+        assert f"agents of {ssh_session.pid}" in Path(env["WLR_FWD_LOG"]).read_text()
+
+        # A mosh client from another address does not use that forward.
+        fwd(
+            "session-start",
+            str(stranger.pid),
+            extra={"SSH_CONNECTION": "4.3.2.1 1 5.6.7.8 22", "WLR_FWD_KIND": "none"},
+        )
+        assert state(env, "ssh-agent.sock") == str(
+            Path(env["WLR_FWD_DIR"]) / "no-agent"
+        )
+        assert fwd("kind", extra={"TMUX": "x"}) == "none"
+    finally:
+        for process in (ssh_session, mosh, stranger):
+            process.kill()
+            process.wait()
+
+
 def test_remote_without_forwards_gets_no_agent(env: dict[str, str]) -> None:
     assert (
         fwd(

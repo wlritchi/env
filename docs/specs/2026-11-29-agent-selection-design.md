@@ -10,7 +10,8 @@
   at.
 - Each machine caches passphrases and PINs as its agent configuration says.
 - Known gap: mosh forwards no sockets. If the only connection to the user's machine is mosh,
-  requests fail at once with a message.
+  requests fail at once with a message. A mosh client uses the forward of an ssh connection from
+  the same address if one is open.
 
 ## Design
 
@@ -97,7 +98,10 @@ command that caused it, so that a wrong selection can be traced.
 `wlr-fwd` finds out what a client has from the client's environment:
 
 - No `SSH_CONNECTION`: local.
-- `WLR_FWD_KIND=none` (set by `moshen`): none.
+- `WLR_FWD_KIND=none` (set by `moshen`): none. But if a live client or session from the same
+  address (the first field of `SSH_CONNECTION`) has a forwarded agent, the mosh client gets the
+  agents and identity order of that one, and its kind is remote. Both connections come from the
+  machine that the user is at, so the requests go there.
 - Otherwise: remote. The forwarded agent is `SSH_AUTH_SOCK` if it is a socket. The pass-fwd
   socket is `WLR_FWD_GPG_SOCK` (set by `sshx`) if it is a socket.
 

@@ -549,6 +549,30 @@ cmd_release_held() {
     done
 }
 
+# A mosh client has no agent forward (kind none). If a live client or session from the same address
+# has a forwarded agent, describe that one instead and set lender to its PID: its agents ask on the
+# machine that the user is at. Without one, keep the description of PID.
+lender=''
+borrow_agents() {
+    local pid="$1" host file other
+    lender=''
+    host="$(client_host "$pid")"
+    [ -n "$host" ] || return 0
+    for file in "$dir"/sessions/*.env "$dir"/clients/*.env; do
+        [ -f "$file" ] || continue
+        other="${file##*/}"
+        other="${other%.env}"
+        [ "$other" != "$pid" ] && kill -0 "$other" 2>/dev/null || continue
+        [ "$(client_host "$other")" = "$host" ] || continue
+        describe_client "$other"
+        if [ "$kind" = remote ] && [ "$ssh_target" != "$none" ]; then
+            lender="$other"
+            return 0
+        fi
+    done
+    describe_client "$pid"
+}
+
 # When a remote client or session ends, the user was at its machine a moment ago, so a remaining
 # client from the same address wins over a more recently active one from elsewhere. A local
 # client can have recent activity without the user at it, for example from focus events.
@@ -632,8 +656,12 @@ cmd_select() {
         kill -0 "$pid" 2>/dev/null || rm -f "$file"
     done
 
+    lender=''
     if [ -n "$best" ]; then
         describe_client "$best"
+        if [ "$kind" = none ]; then
+            borrow_agents "$best"
+        fi
     else
         describe_values "" "" "" ""
     fi
@@ -641,6 +669,7 @@ cmd_select() {
     printf '%s %s\n' "${best:-none}" "$kind" >"$dir/selected"
     rm -f "$dir"/held/*
     [ -n "$best" ] || reason='no client'
+    [ -z "$lender" ] || reason="$reason, agents of $lender"
     log "select ${best:-none} $kind ($reason${gone:+, gone $gone})"
 }
 
