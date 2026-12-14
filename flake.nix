@@ -1,7 +1,7 @@
 {
   description = "home-manager config";
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/release-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/release-26.11";
     ccpatch = {
       url = "github:wlritchi/ccpatch";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -16,7 +16,7 @@
       flake = false;
     };
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     krew2nix = {
@@ -31,7 +31,7 @@
       flake = false;
     };
     nix-darwin = {
-      url = "github:nix-darwin/nix-darwin/nix-darwin-26.05";
+      url = "github:nix-darwin/nix-darwin/nix-darwin-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # A release tag: `nix flake update` alone keeps the tag, so
