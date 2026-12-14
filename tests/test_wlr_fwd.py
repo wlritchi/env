@@ -522,6 +522,57 @@ def test_sshx_wraps_a_remote_command(
     assert list((remote_state / "sessions").iterdir()) == []
 
 
+def test_sshx_selects_the_pass_fwd_forward(
+    env: dict[str, str], sockets: Sockets, tmp_path: Path
+) -> None:
+    environment, sent = ssh_stub(tmp_path)
+    stub = Path(environment["PATH"].split(os.pathsep)[0]) / "ssh"
+    stub.write_text(
+        '#!/bin/sh\n[ "$1" = -G ] && { echo "hostname example"; exit 0; }\n'
+        f'printf "%s\\0" "$@" >{sent}\n'
+    )
+    pass_fwd = stub.with_name("wlr-pass-fwd")
+    pass_fwd.write_text(f"#!/bin/sh\necho {sockets.make('pass-fwd-example')}\n")
+    pass_fwd.chmod(0o755)
+    subprocess.run(  # noqa: S603
+        [str(SSHX), "example"], env=environment, check=True, capture_output=True
+    )
+    args = sent.read_text().split("\0")[:-1]
+    split = args.index("--")
+    remote_sock = Path(args[args.index("-R") + 1].split(":")[0])
+
+    remote_home = tmp_path / "remote-home"
+    remote_home.mkdir()
+    (remote_home / ".wlrenv").symlink_to(REPO)
+    remote_state = tmp_path / "remote-state"
+    seen = tmp_path / "seen"
+    login_shell = tmp_path / "login-shell"
+    login_shell.write_text(
+        f'#!/bin/sh\nreadlink "$WLR_FWD_DIR/gpg-agent.sock" >{seen}\n'
+    )
+    login_shell.chmod(0o755)
+    # ssh creates the forwarded socket on the remote before the command runs.
+    forward = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    forward.bind(str(remote_sock))
+    try:
+        subprocess.run(  # noqa: S603
+            ["bash", "-c", " ".join(args[split + 2 :])],  # noqa: S607
+            env={
+                **os.environ,
+                "HOME": str(remote_home),
+                "SHELL": str(login_shell),
+                "WLR_FWD_DIR": str(remote_state),
+                "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
+            },
+            check=True,
+            capture_output=True,
+        )
+    finally:
+        forward.close()
+        remote_sock.unlink(missing_ok=True)
+    assert seen.read_text().strip() == str(remote_sock)
+
+
 def test_sshx_options_after_host(env: dict[str, str], tmp_path: Path) -> None:
     environment, sent = ssh_stub(tmp_path)
     subprocess.run(  # noqa: S603

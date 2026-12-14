@@ -129,6 +129,13 @@ if [ -n "$agent_sock" ]; then
     identities="$("$fwd" identities 2>/dev/null || true)"
     args+=(-o "ForwardAgent=$agent_sock")
 fi
+if [ -n "$agent_sock$pass_fwd_sock" ]; then
+    # Make this connection the selected client on the remote, for its tmux panes and services.
+    # Each part goes before the parts above it, so the pass-fwd part below runs first and
+    # session-start registers its WLR_FWD_GPG_SOCK.
+    cmd='wlr_fwd="$HOME/.wlrenv/bin/ssh/wlr-fwd"; if [ -x "$wlr_fwd" ]; then "$wlr_fwd" session-start "$$" || true; fi; '"$cmd"
+    cleanup+='if [ -x "$wlr_fwd" ]; then "$wlr_fwd" session-end "$$" || true; fi; '
+fi
 if [ -n "$pass_fwd_sock" ]; then
     # Use a new remote path for each connection. A stale socket from an earlier
     # connection blocks the bind unless sshd has StreamLocalBindUnlink.
@@ -141,11 +148,6 @@ if [ -n "$pass_fwd_sock" ]; then
     cmd='pf_sock='"$remote_sock"'; pf_link=; if [ -S "$pf_sock" ]; then export WLR_FWD_GPG_SOCK="$pf_sock"; if [ -d "$HOME/.gnupg-fwd" ] && command -v gpgconf >/dev/null 2>&1; then export PASSWORD_STORE_GPG_OPTS="${PASSWORD_STORE_GPG_OPTS:+$PASSWORD_STORE_GPG_OPTS }--homedir $HOME/.gnupg-fwd"; if [ ! -x "$HOME/.wlrenv/bin/ssh/wlr-fwd" ] && pf_link="$(gpgconf --homedir "$HOME/.gnupg-fwd" --list-dirs agent-socket 2>/dev/null)"; then ln -sfn "$pf_sock" "$pf_link"; else pf_link=; fi; else echo "pass-fwd: forward available, but ~/.gnupg-fwd or gpgconf is missing, so pass uses the gpg setup of this machine" >&2; fi; fi; '"$cmd"
     cleanup+='if [ -n "$pf_link" ] && [ "$(readlink "$pf_link")" = "$pf_sock" ]; then rm -f "$pf_link"; fi; rm -f "$pf_sock"; '
     args+=(-R "$remote_sock:$pass_fwd_sock")
-fi
-if [ -n "$agent_sock$pass_fwd_sock" ]; then
-    # Make this connection the selected client on the remote, for its tmux panes and services.
-    cmd='wlr_fwd="$HOME/.wlrenv/bin/ssh/wlr-fwd"; if [ -x "$wlr_fwd" ]; then "$wlr_fwd" session-start "$$" || true; fi; '"$cmd"
-    cleanup+='if [ -x "$wlr_fwd" ]; then "$wlr_fwd" session-end "$$" || true; fi; '
 fi
 if [ -n "$identities" ]; then
     # Before session-start and the --exec command, so that wlr-fwd registers the list.
