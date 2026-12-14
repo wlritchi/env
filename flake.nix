@@ -46,9 +46,11 @@
     };
     # A maintained fork that builds with current zig; nixpkgs removed
     # wayprompt. Mirror: git+https://git.wlritchi.com/wlritchi/wayprompt
-    # (its build.zig.zon then also needs the zig-fcft mirror).
+    # (its build.zig.zon then also needs the zig-fcft mirror). Pinned to a
+    # rev because it provides the pinentry and askpass: review the upstream
+    # diff before you move it.
     wayprompt = {
-      url = "git+https://git.mzte.de/LordMZTE/wayprompt?ref=master";
+      url = "git+https://git.mzte.de/LordMZTE/wayprompt?rev=dec4e9227b5891c30a1e695edd2ac81f844ba154";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };

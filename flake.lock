@@ -363,14 +363,14 @@
       "locked": {
         "lastModified": 1795448611,
         "narHash": "sha256-2BnpYpq4HZqwahPWbZ+0VwtLuiukSAJTm2Ibw1yVGB4=",
-        "ref": "master",
+        "ref": "HEAD",
         "rev": "dec4e9227b5891c30a1e695edd2ac81f844ba154",
         "revCount": 97,
         "type": "git",
         "url": "https://git.mzte.de/LordMZTE/wayprompt"
       },
       "original": {
-        "ref": "master",
+        "rev": "dec4e9227b5891c30a1e695edd2ac81f844ba154",
         "type": "git",
         "url": "https://git.mzte.de/LordMZTE/wayprompt"
       }
