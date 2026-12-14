@@ -37,9 +37,12 @@ gpg_fwd --import "$keys"
 gpg_fwd --import-ownertrust "$trust"
 
 # Remove keys that the file no longer has, for example a rotated secwrap meta key.
+# The agent socket of this home directory can point at an agent that holds the
+# secret key. Then gpg refuses to delete the public key, unless --expert is set.
+# --delete-keys does not delete secret keys.
 wanted="$(gpg_fwd --with-colons --import-options show-only --import "$keys" | primary_fingerprints)"
 gpg_fwd --with-colons --list-keys | primary_fingerprints | while read -r fingerprint; do
     if ! grep -qxF "$fingerprint" <<<"$wanted"; then
-        gpg_fwd --yes --delete-keys "$fingerprint"
+        gpg_fwd --yes --expert --delete-keys "$fingerprint"
     fi
 done
