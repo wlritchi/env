@@ -56,6 +56,9 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # The commit hook (lib/git-ssh-sign.py) runs wayprompt from PATH.
+    home.packages = [ pkgs.wayprompt ];
+
     services.ssh-agent = {
       enable = true;
       defaultMaximumIdentityLifetime = cfg.sshKeyLifetime;
