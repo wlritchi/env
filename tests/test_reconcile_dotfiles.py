@@ -553,3 +553,103 @@ def test_sync_relinks_when_patch_moves_to_private(world: World) -> None:
     assert world.live('.testrc').resolve() == private_rendered.resolve()
     assert private_rendered.read_text().startswith('a\nb2\nc\n')
     assert not world.rendered('.testrc').exists()
+
+
+@pytest.mark.parametrize('world', [True], indirect=True)
+def test_alias_symlink_inherits_private_patch_and_shares_render(world: World) -> None:
+    assert world.private is not None
+    alias = world.public / 'dotfiles/.alias/ALT.md'
+    alias.parent.mkdir(parents=True)
+    alias.symlink_to('../.plainrc')
+    private_patch = world.private / 'patches/global/.plainrc.patch'
+    private_patch.parent.mkdir(parents=True)
+    private_patch.write_bytes(rd.unified(b'x\ny\n', b'x\nY\n', 'dotfiles/.plainrc'))
+    world.sync()
+
+    rendered = world.rendered('.plainrc', world.private)
+    assert world.live('.plainrc').resolve() == rendered.resolve()
+    assert world.live('.alias/ALT.md').resolve() == rendered.resolve()
+    assert world.live('.alias/ALT.md').read_text() == 'x\nY\n'
+    assert not world.rendered('.alias/ALT.md', world.private).exists()
+
+
+@pytest.mark.parametrize('world', [True], indirect=True)
+def test_alias_symlink_follows_private_base_override(world: World) -> None:
+    assert world.private is not None
+    alias = world.public / 'dotfiles/.alias/ALT.md'
+    alias.parent.mkdir(parents=True)
+    alias.symlink_to('../.plainrc')
+    private_base = world.private / 'dotfiles/.plainrc'
+    private_base.write_text('private-base\n')
+    world.sync()
+
+    assert world.live('.plainrc').resolve() == private_base.resolve()
+    assert world.live('.alias/ALT.md').resolve() == private_base.resolve()
+    assert world.live('.alias/ALT.md').read_text() == 'private-base\n'
+
+
+@pytest.mark.parametrize('world', [True], indirect=True)
+def test_alias_own_patch_layers_after_target_patch_without_removing_shared_render(
+    world: World,
+) -> None:
+    assert world.private is not None
+    alias = world.public / 'dotfiles/.alias/ALT.md'
+    alias.parent.mkdir(parents=True)
+    alias.symlink_to('../.testrc')
+    world.sync()
+
+    shared_rendered = world.rendered('.testrc')
+    assert world.live('.alias/ALT.md').resolve() == shared_rendered.resolve()
+
+    alias_patch = world.private / 'patches/global/.alias/ALT.md.patch'
+    alias_patch.parent.mkdir(parents=True)
+    rendered_text = shared_rendered.read_bytes()
+    alias_patch.write_bytes(
+        rd.unified(
+            rendered_text, rendered_text + b'alias-only\n', 'dotfiles/.alias/ALT.md'
+        )
+    )
+    world.sync()
+
+    alias_rendered = world.rendered('.alias/ALT.md', world.private)
+    assert world.live('.alias/ALT.md').resolve() == alias_rendered.resolve()
+    assert alias_rendered.read_text().endswith('alias-only\n')
+    # Relinking the alias to its own render must keep the target's shared render.
+    assert shared_rendered.exists()
+    assert world.live('.testrc').resolve() == shared_rendered.resolve()
+
+
+@pytest.mark.parametrize('world', [True], indirect=True)
+def test_reconcile_deduplicates_linked_alias_drift_and_folds_detached_alias(
+    world: World,
+) -> None:
+    assert world.private is not None
+    alias = world.public / 'dotfiles/.alias/ALT.md'
+    alias.parent.mkdir(parents=True)
+    alias.symlink_to('../.plainrc')
+    world.git(world.public, 'add', 'dotfiles/.alias/ALT.md')
+    world.git(world.public, 'commit', '-m', 'add alias')
+
+    private_patch = world.private / 'patches/global/.plainrc.patch'
+    private_patch.parent.mkdir(parents=True)
+    private_patch.write_bytes(rd.unified(b'x\ny\n', b'x\nY\n', 'dotfiles/.plainrc'))
+    world.sync()
+
+    # Editing the shared rendered target should report drift only once.
+    world.live('.alias/ALT.md').write_text('x\nY\nz\n')
+    check = world.reconcile('', '--check', '--no-normalize')
+    assert check.returncode == 1
+    assert '.plainrc: 1 hunk(s)' in check.stdout
+    assert '.alias/ALT.md' not in check.stdout
+
+    # Detaching the alias into a regular file reports it and reconciles into
+    # the canonical target's patch layer.
+    world.live('.plainrc').write_text('x\nY\n')
+    live_alias = world.live('.alias/ALT.md')
+    live_alias.unlink()
+    live_alias.write_text('x\nY\nfrom-alias\n')
+    res = world.reconcile('a\n4\nn\n', '--no-normalize')
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert live_alias.is_symlink()
+    assert live_alias.resolve() == world.rendered('.plainrc', world.private).resolve()
+    assert 'from-alias' in private_patch.read_text()

@@ -116,12 +116,26 @@ class Resolution:
     base: Path
     layers: list[Layer]
     rendered: Path | None
+    alias_of: str | None = None
 
     @property
     def reference(self) -> Path | None:
         if self.rendered is None:
             return None
         return self.rendered.with_name(self.rendered.name + '.reference')
+
+    @property
+    def has_own_layers(self) -> bool:
+        if self.alias_of is None:
+            return bool(self.layers)
+        return any(
+            layer.file
+            == layer.repo.root
+            / 'patches'
+            / (layer.dim if layer.dim == 'global' else f'{layer.dim}/{layer.value}')
+            / f'{self.path}.patch'
+            for layer in self.layers
+        )
 
 
 @dataclass(frozen=True)
@@ -323,6 +337,8 @@ def resolve(env: Env, paths: Sequence[str]) -> tuple[Env, list[Resolution]]:
             resolutions.append(current)
         elif current is None:
             raise ReconcileError(f'unexpected resolve record: {line}')
+        elif kind == 'alias':
+            current.alias_of = fields[1]
         elif kind == 'base':
             current.base_repo = repos[fields[1]]
             current.base = Path(fields[2])
@@ -335,10 +351,13 @@ def resolve(env: Env, paths: Sequence[str]) -> tuple[Env, list[Resolution]]:
     return env, resolutions
 
 
-def candidates(env: Env, res: Resolution) -> list[Destination]:
-    """All destinations for this file, in the order their layers apply."""
-    out: list[Destination] = []
-    base_real = Path(os.path.realpath(res.base))
+def _append_destinations(
+    out: list[Destination],
+    env: Env,
+    res: Resolution,
+    patch_path: str,
+    base_real: Path | None,
+) -> None:
     for repo in env.repos:
         # A private base shadows the public file, so public edits are inert.
         if repo.name == 'public' and res.base_repo.name == 'private':
@@ -347,12 +366,25 @@ def candidates(env: Env, res: Resolution) -> list[Destination]:
             value = {'global': '', 'uname': env.uname, 'host': env.hostname}[dim]
             if dim != 'global' and not value:
                 continue
-            if dim == 'global' and repo == res.base_repo:
+            if base_real is not None and dim == 'global' and repo == res.base_repo:
                 out.append(Destination(repo, dim, value, 'base', base_real))
                 continue
             scope = dim if dim == 'global' else f'{dim}/{value}'
-            file = repo.root / 'patches' / scope / f'{res.path}.patch'
+            file = repo.root / 'patches' / scope / f'{patch_path}.patch'
             out.append(Destination(repo, dim, value, 'patch', file))
+
+
+def candidates(env: Env, res: Resolution) -> list[Destination]:
+    """All destinations for this file, in the order their layers apply."""
+    out: list[Destination] = []
+    base_real = Path(os.path.realpath(res.base))
+    if res.alias_of is None:
+        _append_destinations(out, env, res, res.path, base_real)
+    elif res.has_own_layers:
+        _append_destinations(out, env, res, res.alias_of, base_real)
+        _append_destinations(out, env, res, res.path, None)
+    else:
+        _append_destinations(out, env, res, res.alias_of, base_real)
     existing = [d.file for d in out if d.kind == 'patch' and d.file.exists()]
     if existing != [layer.file for layer in res.layers]:
         raise ReconcileError(
@@ -563,6 +595,8 @@ class Drift:
 
     @property
     def label(self) -> str:
+        if self.res.alias_of is not None and not self.res.has_own_layers:
+            return f'dotfiles/{self.res.alias_of}'
         return f'dotfiles/{self.res.path}'
 
 
@@ -676,10 +710,14 @@ def finalize(env: Env, drift: Drift, skipped: Sequence[Hunk]) -> None:
         if base_real.read_bytes() != live:
             base_real.write_bytes(live)
         for repo in env.repos:
-            stale = repo.root / 'rendered' / res.path
-            for file in (stale, stale.with_name(stale.name + '.reference')):
-                if file.is_file():
-                    file.unlink()
+            stale_paths = [res.path]
+            if res.alias_of is not None:
+                stale_paths.append(res.alias_of)
+            for rel in stale_paths:
+                stale = repo.root / 'rendered' / rel
+                for file in (stale, stale.with_name(stale.name + '.reference')):
+                    if file.is_file():
+                        file.unlink()
         relink(drift.live_path, base_real)
 
 
@@ -958,8 +996,18 @@ def run(args: argparse.Namespace) -> int:
         say_err(str(error))
         return 2
 
+    resolved_paths = {res.path for res in resolutions}
     drifts: list[Drift] = []
     for res in resolutions:
+        if res.alias_of is not None and res.alias_of in resolved_paths:
+            live_path = env.home / res.path
+            target_live = env.home / res.alias_of
+            if (
+                live_path.is_symlink()
+                and target_live.is_symlink()
+                and os.path.realpath(live_path) == os.path.realpath(target_live)
+            ):
+                continue
         try:
             drift = detect(env, res, not args.no_normalize)
         except ReconcileError as error:

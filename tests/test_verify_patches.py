@@ -197,3 +197,16 @@ def test_private_patch_on_private_base(world: World) -> None:
     result = world.verify()
     assert result.returncode == 0, result.stdout + result.stderr
     assert '[host=(none) uname=Linux] 1 file(s) rendered' in result.stdout
+
+
+@pytest.mark.parametrize('world', [True], indirect=True)
+def test_alias_patch_layers_on_target_patch(world: World) -> None:
+    assert world.private is not None
+    alias = world.public / 'dotfiles/.alias/.rc'
+    alias.parent.mkdir(parents=True)
+    alias.symlink_to('../.rc')
+    world.patch(world.private, 'global', '.rc', BASE, EDIT_TOP)
+    world.patch(world.private, 'global', '.alias/.rc', EDIT_TOP, EDIT_TOP + b'm\n')
+    result = world.verify()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert '[host=(none) uname=Linux] 2 file(s) rendered' in result.stdout
