@@ -52,7 +52,9 @@ tmux hooks run `wlr-fwd select`:
 - `client-active` and `client-focus-in` (`focus-events on`) also select the client that caused the
   hook, except while a watched `sshx` session is selected (see below).
 - `client-detached` selects the remaining client with the most recent activity, or local if no
-  client remains. Clients of dead mosh sessions have old activity times, so they do not win.
+  client remains. Clients of dead mosh sessions have old activity times, so they do not win. The
+  tmux activity time also changes on focus events, so a local client can win without the user at
+  it; tmux does not tell the hook which client left, so this hook cannot prefer its address.
 
 An `sshx` session is also a candidate: a plain `sshx` shell (without tmux), or a remote command
 that `sshx` runs, for example `hyperspace attach` with `[attach] ssh = "sshx"` (hyperspace client
@@ -78,9 +80,19 @@ The activity time of a session is the later of its start time and the last input
 when a dialog or a lock screen closes. So while a watched session is selected, these hooks do not
 select a client of another connection. They hold the client: `$XDG_RUNTIME_DIR/wlr-fwd/held/PID`
 records the time of the event. The watcher selects the client when its tmux activity time is
-later than that time, that is, after a key or mouse input. When the user goes back to the session
-host and types in a local terminal, the selection thus goes back to local in a few seconds. Each
-selection removes all holds.
+later than that time and tmux shows the client as focused, that is, after a key or mouse input.
+A focus-out event also sets the activity time (and has no hook here), but it removes the focus, so
+it does not release the client. When the user returns to the session host and types in a local
+terminal, the selection changes to local within a few seconds. Each selection removes all holds.
+
+When a session ends (`session-end`, or the watcher finds it gone), the user was at the machine of
+that session a moment ago. So a remaining client or session from the same address (the first field
+of `SSH_CONNECTION`) is selected if there is one, even when a client from elsewhere, for example a
+local terminal that got a focus event, has more recent activity. Otherwise the most recent
+activity wins.
+
+Each selection and hold goes to `~/.local/state/wlrenv/wlr-fwd.log` (`WLR_FWD_LOG`), with the
+command that caused it, so that a wrong selection can be traced.
 
 `wlr-fwd` finds out what a client has from the client's environment:
 

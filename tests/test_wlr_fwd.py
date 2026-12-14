@@ -71,6 +71,7 @@ def env(
         "HOME": str(home),
         "TMUX_TMPDIR": str(tmux_tmpdir),
         "WLR_FWD_DIR": str(tmp_path / "state"),
+        "WLR_FWD_LOG": str(tmp_path / "wlr-fwd.log"),
         "WLR_FWD_LOCAL_SSH": str(sockets.make("local-ssh")),
         "WLR_FWD_LOCAL_SSH_FWD": str(sockets.make("local-ssh-fwd")),
         "WLR_FWD_LOCAL_GPG": str(sockets.make("local-gpg")),
@@ -538,6 +539,41 @@ def test_session_input_selects_it_again(env: dict[str, str], sockets: Sockets) -
         os.close(follower)
 
 
+def test_session_end_prefers_a_session_from_the_same_address(
+    env: dict[str, str], sockets: Sockets
+) -> None:
+    near_agent = sockets.make("near-agent")
+    other_agent = sockets.make("other-agent")
+    ending_agent = sockets.make("ending-agent")
+    near = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    other = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    ending = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    try:
+        start_session(near.pid, near_agent, client="1.2.3.4 1")
+        start_session(other.pid, other_agent, client="4.3.2.1 1")
+        start_session(ending.pid, ending_agent, client="1.2.3.4 2")
+        # The session from the other address had more recent activity.
+        later = time.time() + 30
+        os.utime(Path(env["WLR_FWD_DIR"]) / f"sessions/{other.pid}.env", (later, later))
+        assert state(env, "ssh-agent.sock") == str(ending_agent)
+
+        fwd("session-end", str(ending.pid))
+        assert selected(env) == str(near.pid)
+        assert state(env, "ssh-agent.sock") == str(near_agent)
+        assert (
+            f"select {near.pid} remote (same address as {ending.pid} (1.2.3.4), "
+            f"gone {ending.pid})" in Path(env["WLR_FWD_LOG"]).read_text()
+        )
+
+        # With no session from that address left, the most recent activity wins.
+        fwd("session-end", str(near.pid))
+        assert selected(env) == str(other.pid)
+    finally:
+        for session in (near, other, ending):
+            session.kill()
+            session.wait()
+
+
 def test_watcher_drops_a_session_that_ends_without_cleanup(
     env: dict[str, str], sockets: Sockets
 ) -> None:
@@ -582,11 +618,23 @@ def test_focus_is_held_while_a_session_is_selected(
         wait_for(lambda: (held / str(local.pid)).exists())
         assert state(env, "ssh-agent.sock") == str(agent)
 
-        # Input on the client after the event does.
+        # A focus-out event after the hold also sets the activity time of the client, but the
+        # client has no focus, so the hold stays.
+        time.sleep(1.1)
+        os.write(leader, b"\x1b[O")
+        time.sleep(1)
+        assert state(env, "ssh-agent.sock") == str(agent)
+
+        # Input on the client after it gets focus again releases the hold.
+        os.write(leader, b"\x1b[I")
         time.sleep(1.1)
         os.write(leader, b"x")
         wait_for(lambda: state(env, "ssh-agent.sock") == env["WLR_FWD_LOCAL_SSH"])
+        log_file = Path(env["WLR_FWD_LOG"])
+        selection = f"[release-held] select {local.pid} local (requested)"
+        wait_for(lambda: selection in log_file.read_text())
         assert list(held.iterdir()) == []
+        assert f"hold {local.pid} " in log_file.read_text()
     finally:
         session.kill()
         session.wait()

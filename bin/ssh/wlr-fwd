@@ -34,7 +34,8 @@ set -euo pipefail
 #   wlr-fwd claude-session-start     SessionStart hook of Claude Code: make each Bash command of
 #                                    the session use the agents of the selected client
 #
-# WLR_FWD_DIR overrides the state directory. WLR_FWD_WATCH_INTERVAL sets the seconds between two
+# Each selection and hold is logged to ~/.local/state/wlrenv/wlr-fwd.log (WLR_FWD_LOG overrides
+# it). WLR_FWD_DIR overrides the state directory. WLR_FWD_WATCH_INTERVAL sets the seconds between two
 # checks of a session watcher (default 3). WLR_FWD_LOCAL_SSH, WLR_FWD_LOCAL_SSH_FWD, and
 # WLR_FWD_LOCAL_GPG override the local agent sockets. The local identity order is
 # ~/.config/wlrenv/ssh-identities (custom.ssh-identities.order in machines/ssh-identities.nix).
@@ -90,6 +91,22 @@ lock() {
         exec 9>"$dir/lock"
         flock 9
     fi
+}
+
+log_file="${WLR_FWD_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/wlrenv/wlr-fwd.log}"
+log_max_bytes=262144
+log_keep_lines=2000
+
+# Append a line to the selection log, so that a wrong selection can be traced to its cause. Call
+# with the lock held.
+log() {
+    local size
+    mkdir -p "${log_file%/*}" 2>/dev/null || return 0
+    size="$(wc -c <"$log_file" 2>/dev/null || echo 0)"
+    if [ "$size" -gt "$log_max_bytes" ]; then
+        tail -n "$log_keep_lines" "$log_file" >"$log_file.tmp.$$" && mv -f "$log_file.tmp.$$" "$log_file"
+    fi
+    printf '%s [%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$cause" "$*" >>"$log_file" 2>/dev/null || true
 }
 
 # The ssh and git configuration use ~/.ssh/wlr-fwd, because the state directory is different on
@@ -230,17 +247,38 @@ describe_values() {
     esac
 }
 
+# Print the file with the environment of a client: its registration file or /proc/PID/environ.
+client_source() {
+    if [ -f "$dir/clients/$1.env" ]; then
+        printf '%s\n' "$dir/clients/$1.env"
+    elif [ -f "$dir/sessions/$1.env" ]; then
+        printf '%s\n' "$dir/sessions/$1.env"
+    elif [ -r "/proc/$1/environ" ]; then
+        printf '%s\n' "/proc/$1/environ"
+    fi
+}
+
+# Print the address of the machine that a client connects from, or nothing for a local client.
+client_host() {
+    local source entry
+    source="$(client_source "$1")"
+    [ -n "$source" ] || return 0
+    while IFS= read -r -d '' entry; do
+        case "$entry" in
+            SSH_CONNECTION=* | SSH_CLIENT=*)
+                entry="${entry#*=}"
+                printf '%s\n' "${entry%% *}"
+                return 0
+                ;;
+        esac
+    done <"$source" 2>/dev/null || true
+}
+
 # Read NUL-separated NAME=VALUE entries (a registration file or /proc/PID/environ) and describe
 # that client. A client with no readable environment counts as local.
 describe_client() {
-    local pid="$1" source='' entry connection='' agent='' gpg='' forced='' list=''
-    if [ -f "$dir/clients/$pid.env" ]; then
-        source="$dir/clients/$pid.env"
-    elif [ -f "$dir/sessions/$pid.env" ]; then
-        source="$dir/sessions/$pid.env"
-    elif [ -r "/proc/$pid/environ" ]; then
-        source="/proc/$pid/environ"
-    fi
+    local pid="$1" source entry connection='' agent='' gpg='' forced='' list=''
+    source="$(client_source "$pid")"
     if [ -n "$source" ]; then
         while IFS= read -r -d '' entry; do
             case "$entry" in
@@ -477,10 +515,14 @@ hold_client() {
     fi
     printf '%s\n%s\n' "$now" "$socket" >"$dir/held/$pid.tmp.$$"
     mv -f "$dir/held/$pid.tmp.$$" "$dir/held/$pid"
+    log "hold $pid at $now (selected $selected)"
 }
 
+# tmux has no activity time that counts input only: a focus-out event also sets client_activity.
+# Input goes to the focused window, so release a held client only while it has focus. A terminal
+# that does not report focus stays focused in tmux.
 cmd_release_held() {
-    local file pid baseline socket activity
+    local file pid baseline socket activity flags
     for file in "$dir"/held/*; do
         pid="${file##*/}"
         case "$pid" in
@@ -491,18 +533,28 @@ cmd_release_held() {
         { read -r baseline && IFS= read -r socket; } 2>/dev/null <"$file" || true
         [ -n "$baseline" ] || continue
         set_tmux "$socket"
-        activity="$(client_activity "$pid")"
+        activity=''
+        flags=''
+        if [ ${#tmux_cmd[@]} -gt 0 ]; then
+            read -r activity flags < <("${tmux_cmd[@]}" list-clients \
+                -F '#{client_pid} #{client_activity} #{client_flags}' 2>/dev/null |
+                awk -v pid="$pid" '$1 == pid { print $2, $3; exit }') || true
+        fi
         if [ -z "$activity" ]; then
             rm -f "$file"
-        elif [ "$activity" -gt "$baseline" ]; then
+        elif [ "$activity" -gt "$baseline" ] && [[ ,$flags, == *,focused,* ]]; then
             cmd_select --socket "$socket" --pid "$pid"
             return 0
         fi
     done
 }
 
+# When a remote client or session ends, the user was at its machine a moment ago, so a remaining
+# client from the same address wins over a more recently active one from elsewhere. A local
+# client can have recent activity without the user at it, for example from focus events.
 cmd_select() {
     local socket='' want='' gone='' focus='' best='' best_activity=-1 activity pid file
+    local gone_host='' near='' near_activity=-1 reason=activity
     while [ $# -gt 0 ]; do
         case "$1" in
             --socket) socket="$2"; shift 2 ;;
@@ -515,6 +567,7 @@ cmd_select() {
     ensure_dir
     lock
     if [ -n "$gone" ]; then
+        gone_host="$(client_host "$gone")"
         rm -f "$dir/clients/$gone.env"
         remove_session "$gone"
     fi
@@ -533,6 +586,11 @@ cmd_select() {
             if [ "$activity" -gt "$best_activity" ]; then
                 best="$pid"
                 best_activity="$activity"
+            fi
+            if [ -n "$gone_host" ] && [ "$activity" -gt "$near_activity" ] &&
+                [ "$(client_host "$pid")" = "$gone_host" ]; then
+                near="$pid"
+                near_activity="$activity"
             fi
         done < <("${tmux_cmd[@]}" list-clients -F '#{client_activity} #{client_pid}' 2>/dev/null || true)
     fi
@@ -554,7 +612,18 @@ cmd_select() {
                 best="$pid"
                 best_activity="$activity"
             fi
+            if [ -n "$gone_host" ] && [ "$activity" -gt "$near_activity" ] &&
+                [ "$(client_host "$pid")" = "$gone_host" ]; then
+                near="$pid"
+                near_activity="$activity"
+            fi
         done
+    fi
+    if [ -n "$want" ] && [ "$best" = "$want" ]; then
+        reason=requested
+    elif [ -n "$near" ]; then
+        best="$near"
+        reason="same address as $gone ($gone_host)"
     fi
     for file in "$dir"/clients/*.env; do
         [ -f "$file" ] || continue
@@ -571,6 +640,8 @@ cmd_select() {
     apply
     printf '%s %s\n' "${best:-none}" "$kind" >"$dir/selected"
     rm -f "$dir"/held/*
+    [ -n "$best" ] || reason='no client'
+    log "select ${best:-none} $kind ($reason${gone:+, gone $gone})"
 }
 
 cmd_session_watch() {
@@ -593,7 +664,7 @@ cmd_session_watch() {
             if [ "$selected" != "$pid" ] &&
                 { [ -z "$(connection_of "$selected")" ] ||
                     [ "$(connection_of "$selected")" != "$(connection_of "$pid")" ]; }; then
-                "$self" select --pid "$pid" || true
+                WLR_FWD_CAUSE="input on session $pid" "$self" select --pid "$pid" || true
                 continue
             fi
         fi
@@ -602,7 +673,7 @@ cmd_session_watch() {
     rm -f "$dir/sessions/$pid.watch"
     # The session ended without session-end, for example because its shell got SIGHUP.
     if [ -f "$file" ]; then
-        "$self" select --gone "$pid" || true
+        WLR_FWD_CAUSE="session $pid ended without session-end" "$self" select --gone "$pid" || true
     fi
 }
 
@@ -753,6 +824,8 @@ cmd_claude_session_start() {
 
 command="${1:-}"
 [ $# -gt 0 ] && shift
+# The log names the command that caused each selection.
+cause="${WLR_FWD_CAUSE:-$command${*:+ $*}}"
 case "$command" in
     dir)
         printf '%s\n' "$dir"
