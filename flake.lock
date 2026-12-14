@@ -168,11 +168,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1774346325,
-        "narHash": "sha256-YhQj4VHUXYef/XESuUdrljBE1JsB148SYHpBxRxurlI=",
+        "lastModified": 1797267349,
+        "narHash": "sha256-QR6ejA0h5SX4VRI5vqGhdGOtfEw5Ilc5WOKJoIDCVZs=",
         "owner": "wlritchi",
         "repo": "krew2nix",
-        "rev": "f844766ca83f6285592968c6feac11bd66780c44",
+        "rev": "0db24e08c1f81623d715d724dc0dafce2811cc38",
         "type": "github"
       },
       "original": {
