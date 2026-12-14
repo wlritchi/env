@@ -49,11 +49,11 @@ for secrets (those go in pass/passage via `secwrap`, never in any repo).
 1. **Create the repo:** `git init ~/.wlrenv-private` (or clone an empty private
    remote into that path).
 2. **Set the update remote:** `git -C ~/.wlrenv-private remote add origin <url>`.
-   `wlr-check-update` reads `origin` to fetch overlay updates; without it the
+   `wlr-update` reads `origin` to fetch overlay updates; without it the
    overlay simply isn't auto-updated.
 3. **Add `.allowed_signers`** with the public half of the key you sign the
    _private_ repo's commits with — same format as the public repo's
-   `.allowed_signers`; it may be a different key. Without it, `wlr-check-update`
+   `.allowed_signers`; it may be a different key. Without it, `wlr-update`
    refuses to update the overlay.
 4. **Copy the templates** from this skill (`templates/`) and edit:
    `flake.nix` → `flake.nix`, `private.nix` → `private.nix`,
@@ -115,7 +115,7 @@ for secrets (those go in pass/passage via `secwrap`, never in any repo).
 | Dotfiles | `wlr-sync-dotfiles`: `dotfiles/$path` shadows public; `patches/global/…`, then `patches/uname/$(uname)/…`, then `patches/host/$HOSTNAME/…` layer onto public files; output goes to `rendered/`. |
 | PATH     | `env.bash` adds each _immediate subdir_ of `bin/` to PATH. Scripts directly in `bin/` are NOT added — use `bin/<category>/`.                                              |
 | uv tools | `private.nix` sets `home.uvTools.<name> = { … }` to add/override; `.disabled = true` suppresses a public tool.                                                            |
-| Updates  | `wlr-check-update` fetches `origin`, verifies the new HEAD against the overlay's own `.allowed_signers` (read _before_ fetch), then runs `hooks/post-upgrade` if present. |
+| Updates  | `wlr-update` fetches `origin`, verifies the new HEAD against the overlay's own `.allowed_signers` (read _before_ fetch), then runs `hooks/post-upgrade` if present. |
 | Secrets  | NOT in the repo — `secwrap` + pass/passage. See `docs/plans/2025-12-24-private-config-design.md`.                                                                         |
 
 ## Gotchas
