@@ -18,7 +18,8 @@ let
 
   catppuccin-theme = pkgs.callPackage ./pkgs/catppuccin-librewolf-theme.nix { };
 
-  hideTabsCss = if pkgs.stdenv.isDarwin then "hide_tabs_toolbar_osx.css" else "hide_tabs_toolbar.css";
+  hideTabsCss =
+    if pkgs.stdenv.hostPlatform.isDarwin then "hide_tabs_toolbar_osx.css" else "hide_tabs_toolbar.css";
 
   # Firefox 134+ renamed the :root attribute tabsintitlebar -> customtitlebar,
   # so the pinned window_control_placeholder_support.css rules never match and
@@ -156,7 +157,7 @@ in
   options.custom.librewolf = {
     enable = lib.mkOption {
       type = lib.types.bool;
-      default = pkgs.stdenv.isDarwin;
+      default = pkgs.stdenv.hostPlatform.isDarwin;
       description = ''
         Whether to manage LibreWolf and its default profile. On Linux, a host
         enables this after it adopts its existing profile; see
@@ -350,12 +351,12 @@ in
               "${firefox-csshacks}/chrome/${hideTabsCss}"
               sidebarCss
             ]
-            ++ lib.optional pkgs.stdenv.isDarwin macosWindowControlSpace
+            ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin macosWindowControlSpace
           );
         };
       }
 
-      (lib.mkIf pkgs.stdenv.isDarwin {
+      (lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
         # The nixpkgs wrapper makes the bundle executable a shell script that execs
         # .librewolf-old. On macOS 27, LaunchServices reports pid -1 for apps that
         # start this way, and AeroSpace cannot manage them. Point the bundle at the
@@ -385,7 +386,7 @@ in
       })
 
       # Use the distro package; manage only the profile
-      (lib.mkIf pkgs.stdenv.isLinux { package = null; })
+      (lib.mkIf pkgs.stdenv.hostPlatform.isLinux { package = null; })
     ];
 
     # The nixpkgs wrapper sets MOZ_LEGACY_PROFILES=1, but the distro package
@@ -393,7 +394,7 @@ in
     # profile only from an [Install...] section in profiles.ini. If the section
     # is missing, LibreWolf creates a new empty profile and tries to write it
     # to the read-only profiles.ini.
-    home.file.".librewolf/profiles.ini" = lib.mkIf pkgs.stdenv.isLinux {
+    home.file.".librewolf/profiles.ini" = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
       text = lib.mkForce (
         lib.generators.toINI { } {
           General = {

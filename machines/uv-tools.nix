@@ -6,7 +6,7 @@
 }:
 
 let
-  currentPlatform = if pkgs.stdenv.isDarwin then "darwin" else "linux";
+  currentPlatform = if pkgs.stdenv.hostPlatform.isDarwin then "darwin" else "linux";
 
   toolType = lib.types.submodule {
     options = {
