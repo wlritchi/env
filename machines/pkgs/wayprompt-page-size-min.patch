@@ -1,0 +1,11 @@
+--- a/src/Wayland.zig
++++ b/src/Wayland.zig
+@@ -1391,7 +1391,7 @@ const Buffer = struct {
+     node: std.DoublyLinkedList.Node = .{},
+     wl_buffer: ?*wl.Buffer = null,
+     pixman_image: ?*pixman.Image = null,
+-    data: ?[]align(std.heap.page_size_max) u8 = null,
++    data: ?[]align(std.heap.page_size_min) u8 = null,
+     width: u31 = 0, // u31 can coerce to i32.
+     height: u31 = 0,
+     busy: bool = false,

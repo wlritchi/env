@@ -44,6 +44,13 @@
       url = "github:tobi/try";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # A maintained fork that builds with current zig; nixpkgs removed
+    # wayprompt. Mirror: git+https://git.wlritchi.com/wlritchi/wayprompt
+    # (its build.zig.zon then also needs the zig-fcft mirror).
+    wayprompt = {
+      url = "git+https://git.mzte.de/LordMZTE/wayprompt?ref=master";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
   outputs =
     {
@@ -58,6 +65,7 @@
       nix-homebrew,
       subspace,
       try,
+      wayprompt,
       ...
     }:
 
@@ -72,8 +80,17 @@
         });
       };
 
+      waypromptOverlay = final: prev: {
+        wayprompt = wayprompt.packages.${prev.stdenv.hostPlatform.system}.default.overrideAttrs (old: {
+          # Fixes the build on aarch64 (16K pages). Remove it when the
+          # fork has the fix.
+          patches = (old.patches or [ ]) ++ [ ./machines/pkgs/wayprompt-page-size-min.patch ];
+        });
+      };
+
       overlays = [
         aerospaceOverlay
+        waypromptOverlay
       ];
 
       mkPkgs =
