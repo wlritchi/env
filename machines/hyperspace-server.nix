@@ -122,9 +122,10 @@ in
         the service makes a credential for subspace wakes (scopes wake,
         reopen) and writes its token here. Name the file as the `key_file`
         of a webhook in the subspace accounts file, with the URL
-        http://127.0.0.1:<port>/v1/wake/claude-code. A message to a stopped
-        session then makes the launcher (custom.hyperspace-launcher) resume
-        it.
+        http://127.0.0.1:<port>/v1/wake/{harness}. Subspace puts the
+        session's harness (claude-code, codex or agy) in place of
+        {harness}. A message to a stopped session then makes the launcher
+        (custom.hyperspace-launcher) resume it.
       '';
     };
 
