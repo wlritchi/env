@@ -8,13 +8,6 @@ set -euo pipefail
 
 cd "$WLR_ENV_PATH"
 
-# Flake inputs pinned to a release tag (github:OWNER/REPO/X.Y.Z). `nix flake
-# update` keeps a tag ref as it is, so move each one to the newest X.Y.Z tag.
-release_tag_inputs=(
-    wlritchi/hyperspace
-    wlritchi/subspace
-)
-
 # Print the newest PREFIXX.Y.Z tag of github.com/REPO, or nothing.
 latest_release_tag() {
     local repo="$1" prefix="${2:-}" version
@@ -27,16 +20,23 @@ latest_release_tag() {
     fi
 }
 
-for repo in "${release_tag_inputs[@]}"; do
-    tag=$(latest_release_tag "$repo")
+# `nix flake update` keeps each tag ref as it is. Move the matching
+# github:OWNER/REPO/PREFIXX.Y.Z input to the newest tag first.
+pin_flake_release() {
+    local repo="$1" prefix="${2:-}" tag
+    tag=$(latest_release_tag "$repo" "$prefix")
     if [[ -z "$tag" ]]; then
-        wlr-err "no X.Y.Z release tag found for $repo"
+        wlr-err "no ${prefix}X.Y.Z release tag found for $repo"
         exit 1
     fi
     wlr-working "pinning $repo to release $tag"
-    sed -E -i.bak "s|(\"github:$repo/)[0-9]+\.[0-9]+\.[0-9]+\"|\1$tag\"|" flake.nix
+    sed -E -i.bak "s|(\"github:$repo/)${prefix}[0-9]+\.[0-9]+\.[0-9]+\"|\1$tag\"|" flake.nix
     rm flake.nix.bak
-done
+}
+
+pin_flake_release wlritchi/hyperspace
+pin_flake_release wlritchi/subspace
+pin_flake_release wlritchi/subspace plugin-v
 
 # uv tools are pinned to exact versions, because `uv tool install` keeps an
 # installed version that satisfies a range. Move each pin to the newest

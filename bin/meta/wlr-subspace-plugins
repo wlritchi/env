@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Install the Subspace relay from the marketplace linked by Home Manager.
+# Dependencies: diff, agy and/or codex, python3 for the Codex hook installer.
+set -euo pipefail
+
+marketplace="$HOME/.config/wlrenv/subspace-plugin"
+plugin="$marketplace/plugin/subspace"
+
+# Both CLIs copy the plugin. Avoid replacing a running relay's files on
+# unrelated updates. The agy manifest version can stay the same across tags.
+installed_copy_matches() {
+    [[ -d "$1" ]] && diff -qr -x __pycache__ "$plugin" "$1" >/dev/null
+}
+
+if command -v agy >/dev/null && ! installed_copy_matches "$HOME/.gemini/config/plugins/subspace"; then
+    agy plugin install "$plugin"
+fi
+
+if command -v codex >/dev/null; then
+    codex plugin marketplace add "$marketplace"
+    if ! installed_copy_matches "${CODEX_HOME:-$HOME/.codex}/plugins/cache/subspace/subspace/local"; then
+        codex plugin add subspace@subspace
+    fi
+
+    # Merge the user-level hooks even if only hooks.json has changed. Codex
+    # prompts for trust on first use and keeps it across plugin upgrades.
+    python3 "$plugin/bin/subspace-codex-setup"
+fi

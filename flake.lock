@@ -263,6 +263,7 @@
         "nix-homebrew": "nix-homebrew",
         "nixpkgs": "nixpkgs",
         "subspace": "subspace",
+        "subspace-plugin": "subspace-plugin",
         "try": "try",
         "wayprompt": "wayprompt"
       }
@@ -270,16 +271,33 @@
     "subspace": {
       "flake": false,
       "locked": {
-        "lastModified": 1796929233,
-        "narHash": "sha256-kb9YDDafwzLK8grcZ9KSlUBHuLwmarmDrq7eizKxi4Y=",
+        "lastModified": 1797319657,
+        "narHash": "sha256-40/WB+i3Zbp/3ryeKIix5IWm1xrNfV2nxC+K6fxrxuo=",
         "owner": "wlritchi",
         "repo": "subspace",
-        "rev": "daf302bd34fca77caf50580932f73f47c369bfdd",
+        "rev": "6675ab0708ab8ac16737f9f86e1eb61689811c4b",
         "type": "github"
       },
       "original": {
         "owner": "wlritchi",
-        "ref": "1.11.0",
+        "ref": "1.12.0",
+        "repo": "subspace",
+        "type": "github"
+      }
+    },
+    "subspace-plugin": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797320520,
+        "narHash": "sha256-X6o5WpX+a/87XXzrpyi4Q3hF5+DqHhcROqhxUw3aqWQ=",
+        "owner": "wlritchi",
+        "repo": "subspace",
+        "rev": "83d9fcd38d0a9c21e43690ccc38407f8af137dbd",
+        "type": "github"
+      },
+      "original": {
+        "owner": "wlritchi",
+        "ref": "plugin-v2.3.0",
         "repo": "subspace",
         "type": "github"
       }

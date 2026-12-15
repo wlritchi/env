@@ -37,7 +37,13 @@
     # A release tag: `nix flake update` alone keeps the tag, so
     # wlr-update-locks moves it to the newest release first.
     subspace = {
-      url = "github:wlritchi/subspace/1.11.0";
+      url = "github:wlritchi/subspace/1.12.0";
+      flake = false;
+    };
+    # Plugin releases are independent of the server. Codex and agy both
+    # install from this checkout, including on hosts without a local server.
+    subspace-plugin = {
+      url = "github:wlritchi/subspace/plugin-v2.3.0";
       flake = false;
     };
     try = {
@@ -66,6 +72,7 @@
       nix-darwin,
       nix-homebrew,
       subspace,
+      subspace-plugin,
       try,
       wayprompt,
       ...
@@ -158,6 +165,7 @@
               username
               krew2nix
               subspace
+              subspace-plugin
               try
               ;
           };

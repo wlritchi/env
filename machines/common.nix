@@ -4,6 +4,7 @@
   lib,
   ccpatch,
   krew2nix,
+  subspace-plugin,
   try,
   ...
 }:
@@ -42,6 +43,13 @@ in
 
     # Patched Claude Code, plus the cc-openai-proxy user service.
     programs.ccpatch.enable = true;
+
+    # Codex remembers the real path of a local marketplace. Keep the root
+    # stable across upgrades by linking its contents into a real directory.
+    home.file.".config/wlrenv/subspace-plugin/.claude-plugin/marketplace.json".source =
+      "${subspace-plugin}/.claude-plugin/marketplace.json";
+    home.file.".config/wlrenv/subspace-plugin/plugin/subspace".source =
+      "${subspace-plugin}/plugin/subspace";
 
     home.packages =
       (with pkgs; [
