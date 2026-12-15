@@ -103,6 +103,11 @@ fi
 # Install/update declarative uv tools (manifest rendered by wlr-nix-rebuild)
 "$WLR_ENV_PATH/bin/meta/wlr-uv-tools-install"
 
+# Apply global defaults before Codex edits its own plugin and hook state.
+if command -v codex >/dev/null; then
+    "$(uv tool dir --bin)/wlr-codex-defaults"
+fi
+
 # Install the Subspace relay for each CLI present on this machine.
 "$WLR_ENV_PATH/bin/meta/wlr-subspace-plugins" </dev/null
 
