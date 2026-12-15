@@ -73,7 +73,7 @@ in
       # The hyperspace plugin's hooks and custom.hyperspace-launcher run this
       # client.
       hyperspace-client = {
-        spec = "hyperspace-client @ git+https://github.com/wlritchi/hyperspace@client-v0.33.0#subdirectory=client";
+        spec = "hyperspace-client @ git+https://github.com/wlritchi/hyperspace@client-v0.36.3#subdirectory=client";
       };
     };
 
