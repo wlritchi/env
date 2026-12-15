@@ -2,19 +2,13 @@
 
 import os
 import sys
-import tempfile
 import tomllib
 from pathlib import Path
 
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
-
-def read_config(path: Path) -> bytes | None:
-    try:
-        return path.read_bytes()
-    except FileNotFoundError:
-        return None
+from wlrenv.config_file import read_config, replace_config
 
 
 def apply_defaults(defaults_path: Path, path: Path) -> None:
@@ -34,17 +28,10 @@ def apply_defaults(defaults_path: Path, path: Path) -> None:
             config[key] = value
             changed = True
 
-    if not changed:
-        return
-
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False) as tmp:
-        tmp.write(config.as_string().encode())
-        tmp.close()
-        # Codex can save new trust decisions while an upgrade is running.
-        if read_config(path) != original:
-            raise RuntimeError('config changed during update, retry wlr-codex-defaults')
-        os.replace(tmp.name, path)
+    if changed:
+        replace_config(
+            path, original, config.as_string().encode(), 'wlr-codex-defaults'
+        )
 
 
 def main() -> None:
