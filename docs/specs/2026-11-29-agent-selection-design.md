@@ -9,6 +9,11 @@
 - An SSH, FIDO (U2F), or GPG request that needs the YubiKey goes to the machine that the user is
   at.
 - Each machine caches passphrases and PINs as its agent configuration says.
+- Only a session that the user types in moves the selection. A script, a job, or a `BatchMode`
+  command that runs `sshx` does not move it, also not through the rules that select again when a
+  session ends.
+- An agent request does not go back to the machine of the agent through the connections in both
+  directions, and no agent request waits without a limit.
 - Known gap: mosh forwards no sockets. If the only connection to the user's machine is mosh,
   requests fail at once with a message. A mosh client uses the forward of an ssh connection from
   the same address if one is open.
@@ -28,6 +33,7 @@ agents of the selected client:
 | `ssh-agent-fwd.sock` | local forwarding agent | the client's `SSH_AUTH_SOCK` | none |
 | `gpg-agent.sock` | local gpg-agent | the client's pass-fwd socket | none |
 | `gpg-fwd/HOST.sock` | local pass-fwd socket for HOST | the client's pass-fwd socket | none |
+| `ssh-fwd/HOST.sock` | local forwarding agent | the client's `SSH_AUTH_SOCK`, or none if the agent is on HOST | none |
 
 "None" is a link to a path that does not exist, so a request fails at once. A remote client
 without a forwarded agent or pass-fwd socket gets "none" for that link.
@@ -66,6 +72,12 @@ fixed paths and the selection (see "Claude Code sessions"). The remote command r
 session when it starts and removes the registration when it ends. The command runs in a subshell,
 so this also occurs after an `exec` in the command.
 
+Only an interactive session is a candidate: `sshx` registers it only when its own stdin is a
+terminal, and `wlr-fwd session-start` ignores a session without a terminal (`SSH_TTY`). A script,
+a Claude Code job, or a `BatchMode` command that polls a machine thus does not move its selection.
+Such a command uses the forwarded agent of its own connection, because it runs in a plain ssh
+shell (see "Commit hook" and `wlr-fwd kind`).
+
 `wlr-fwd session-start` also starts a watcher for the session. Every few seconds (`WLR_FWD_WATCH_INTERVAL`, default 3), the watcher:
 
 - Selects the session when its terminal (`SSH_TTY`) had new input and another connection is
@@ -86,7 +98,9 @@ A focus-out event also sets the activity time (and has no hook here), but it rem
 it does not release the client. When the user returns to the session host and types in a local
 terminal, the selection changes to local within a few seconds. Each selection removes all holds.
 
-When a session ends (`session-end`, or the watcher finds it gone), the user was at the machine of
+When a session ends (`session-end`, or the watcher finds it gone) and it is not the selected
+client, the selection does not change: the end of a session that the user did not use tells
+nothing about where the user is. When the selected session ends, the user was at the machine of
 that session a moment ago. So a remaining client or session from the same address (the first field
 of `SSH_CONNECTION`) is selected if there is one, even when a client from elsewhere, for example a
 local terminal that got a focus event, has more recent activity. Otherwise the most recent
@@ -102,6 +116,9 @@ command that caused it, so that a wrong selection can be traced.
   address (the first field of `SSH_CONNECTION`) has a forwarded agent, the mosh client gets the
   agents and identity order of that one, and its kind is remote. Both connections come from the
   machine that the user is at, so the requests go there.
+- `WLR_FWD_ORIGIN` (set by `sshx`) names this machine: local. The connection comes back from a
+  remote that uses the agents of this machine, so the user is here (see "Connections back to the
+  machine of the agent").
 - Otherwise: remote. The forwarded agent is `SSH_AUTH_SOCK` if it is a socket. The pass-fwd
   socket is `WLR_FWD_GPG_SOCK` (set by `sshx`) if it is a socket.
 
@@ -131,6 +148,15 @@ their machine.
 
 `custom.yubikey-desktop.sshKeyLifetime` sets the maximum key lifetime of both agents. gpg-agent
 keeps its own cache settings.
+
+While a confirmation dialog is open, ssh-agent answers no other request. OpenSSH sends a
+session-bind request to the agent, and waits for the answer, each time it opens a forwarded agent
+channel (`ssh_agent_bind_hostkey` in `client_request_agent`). This stops the whole ControlMaster,
+with all its sessions. So a dialog on a screen that nobody looks at would stop ssh through each
+master that forwards that agent, and `ServerAliveInterval` cannot help, because the master sends no
+keepalives while it waits. The confirmation is therefore a Deny after
+`custom.yubikey-desktop.confirmTimeout` seconds (default 60; null waits without a limit). The
+dialog shows the limit.
 
 Destination constraints (`ssh-add -h`) cannot replace `-c`: ssh-agent refuses a constrained key
 for signatures that are not SSH authentication, such as git signatures.
@@ -189,6 +215,25 @@ In tmux on a machine where the selected client is remote, `sshx` forwards `ssh-a
 that is selected when the request occurs. pass-fwd on the user's machine shows the intermediate
 machine as the source of the request.
 
+### Connections back to the machine of the agent
+
+`sshx` sends `WLR_FWD_ORIGIN`, the short name (`uname -n` without the domain, in lower case) of the
+machine where the agent that it forwards is: this machine if the selected client is local, else
+the origin of the selected client. `wlr-fwd` registers it with the session.
+
+If the agent of the selection is on the destination HOST, a forward to HOST would send each agent
+request from HOST back to HOST through the connections in both directions. Each ControlMaster on
+the way then waits for the agent of HOST, and two selections that point at each other make a
+master wait on itself. So `sshx` forwards `ssh-fwd/HOST.sock` (HOST as `ssh -G` gives it), and
+`wlr-fwd` points that link at none while the origin of the selection is HOST. A master keeps the
+link, so it follows later selections. `sshx` still sends `WLR_FWD_ORIGIN` (but no identity order)
+in that case. On HOST, the session counts as local (see above), and its shell uses the local agent
+of HOST as `SSH_AUTH_SOCK`.
+
+The match uses names: the first label of the `ssh -G` host name against the short name of the
+origin. An address or an alias with a different name does not match. Then the confirmation timeout
+still limits a wait.
+
 ### Systemd environment import
 
 Shells do not import into systemd or dbus. A per-connection variable (`SSH_AUTH_SOCK`,
@@ -206,3 +251,7 @@ and niri gets the environment of a login shell from its own wrapper. See
 - A selected `sshx` session holds focus events on the host until a local client has input. If the
   user goes back to the host and a program asks for the YubiKey before the user types in a local
   terminal, the request goes to the machine of the session.
+- An `sshx` command without a terminal uses its own forwarded agent, but `pass` (through
+  `~/.gnupg-fwd`) and the identity slots on the remote follow the remote's selection.
+- A confirmation that nobody answers in time is a Deny, so the request fails and must be done
+  again.

@@ -17,6 +17,9 @@ SSH_ADD = REPO / "bin/ssh/wlr-ssh-add"
 SSHX = REPO / "bin/ssh/sshx"
 ATTACH = REPO / "bin/tmux/wlr-tmux-attach"
 TMUX_CONF = REPO / "dotfiles/.tmux.conf"
+# sshd sets SSH_TTY for a session with a terminal. This path is not a device, so it has no input
+# times and the activity of a session is its start.
+TTY = "/dev/pts/wlr-fwd-test"
 
 
 class Sockets:
@@ -59,6 +62,7 @@ def env(
         "WLR_FWD_GPG_SOCK",
         "WLR_FWD_KIND",
         "WLR_FWD_IDENTITIES",
+        "WLR_FWD_ORIGIN",
         "XDG_CONFIG_HOME",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -76,6 +80,7 @@ def env(
         "WLR_FWD_LOCAL_SSH_FWD": str(sockets.make("local-ssh-fwd")),
         "WLR_FWD_LOCAL_GPG": str(sockets.make("local-gpg")),
         "WLR_FWD_WATCH_INTERVAL": "0.2",
+        "WLR_FWD_MACHINE": "here",
     }
     for name, value in values.items():
         monkeypatch.setenv(name, value)
@@ -125,6 +130,7 @@ def test_session_selects_its_forwards_and_reverts(
             "session-start",
             str(session.pid),
             extra={
+                "SSH_TTY": TTY,
                 "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
                 "SSH_AUTH_SOCK": str(agent),
                 "WLR_FWD_GPG_SOCK": str(gpg),
@@ -148,7 +154,11 @@ def test_dead_session_is_dropped(env: dict[str, str], sockets: Sockets) -> None:
     fwd(
         "session-start",
         str(session.pid),
-        extra={"SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22", "SSH_AUTH_SOCK": str(agent)},
+        extra={
+            "SSH_TTY": TTY,
+            "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
+            "SSH_AUTH_SOCK": str(agent),
+        },
     )
     session.kill()
     session.wait()
@@ -162,7 +172,11 @@ def test_mosh_client_gets_no_agent(env: dict[str, str]) -> None:
         fwd(
             "session-start",
             str(session.pid),
-            extra={"SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22", "WLR_FWD_KIND": "none"},
+            extra={
+                "SSH_TTY": TTY,
+                "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
+                "WLR_FWD_KIND": "none",
+            },
         )
         none = str(Path(env["WLR_FWD_DIR"]) / "no-agent")
         assert state(env, "ssh-agent.sock") == none
@@ -185,7 +199,11 @@ def test_mosh_client_uses_an_ssh_forward_from_the_same_address(
         fwd(
             "session-start",
             str(mosh.pid),
-            extra={"SSH_CONNECTION": "1.2.3.4 2 5.6.7.8 22", "WLR_FWD_KIND": "none"},
+            extra={
+                "SSH_TTY": TTY,
+                "SSH_CONNECTION": "1.2.3.4 2 5.6.7.8 22",
+                "WLR_FWD_KIND": "none",
+            },
         )
         assert selected(env) == str(mosh.pid)
         assert state(env, "ssh-agent.sock") == str(agent)
@@ -196,7 +214,11 @@ def test_mosh_client_uses_an_ssh_forward_from_the_same_address(
         fwd(
             "session-start",
             str(stranger.pid),
-            extra={"SSH_CONNECTION": "4.3.2.1 1 5.6.7.8 22", "WLR_FWD_KIND": "none"},
+            extra={
+                "SSH_TTY": TTY,
+                "SSH_CONNECTION": "4.3.2.1 1 5.6.7.8 22",
+                "WLR_FWD_KIND": "none",
+            },
         )
         assert state(env, "ssh-agent.sock") == str(
             Path(env["WLR_FWD_DIR"]) / "no-agent"
@@ -259,6 +281,7 @@ def test_gpg_forward_follows_selection(
             "session-start",
             str(session.pid),
             extra={
+                "SSH_TTY": TTY,
                 "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
                 "WLR_FWD_GPG_SOCK": str(gpg),
             },
@@ -349,6 +372,7 @@ def test_remote_client_gets_its_list(
             "session-start",
             str(session.pid),
             extra={
+                "SSH_TTY": TTY,
                 "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
                 "SSH_AUTH_SOCK": str(agent),
                 "WLR_FWD_IDENTITIES": f"{first},bad 'key',{second}",
@@ -394,13 +418,29 @@ def test_client_without_list_gets_local_public_keys(
         fwd(
             "session-start",
             str(session.pid),
-            extra={"SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22", **extra},
+            extra={"SSH_TTY": TTY, "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22", **extra},
         )
         assert os.readlink(slot(env, "identity-1.pub")) == f"{local}.pub"
         assert not slot(env, "identity-1").is_symlink()
     finally:
         session.kill()
         session.wait()
+
+
+def run_sshx(args: list[str], environment: dict[str, str]) -> None:
+    """Run sshx with stdin on a terminal."""
+    leader, follower = pty.openpty()
+    try:
+        subprocess.run(  # noqa: S603
+            [str(SSHX), *args],
+            env=environment,
+            stdin=follower,
+            check=True,
+            capture_output=True,
+        )
+    finally:
+        os.close(leader)
+        os.close(follower)
 
 
 def test_sshx_sends_identity_order(
@@ -420,11 +460,8 @@ def test_sshx_sends_identity_order(
         f'#!/bin/sh\n[ "$1" = -G ] && exit 0\nprintf "%s\\0" "$@" >{sent}\n'
     )
     stub.chmod(0o755)
-    subprocess.run(  # noqa: S603
-        [str(SSHX), "example"],
-        env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"},
-        check=True,
-        capture_output=True,
+    run_sshx(
+        ["example"], {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
     )
     args = sent.read_text().split("\0")[:-1]
     assert args[args.index("--") + 1] == "example"
@@ -448,6 +485,8 @@ def test_sshx_sends_identity_order(
             "HOME": str(remote_home),
             "SHELL": str(login_shell),
             "WLR_FWD_DIR": str(tmp_path / "remote-state"),
+            "WLR_FWD_MACHINE": "example",
+            "SSH_TTY": TTY,
             "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
             "SSH_AUTH_SOCK": str(sockets.make("forwarded")),
         },
@@ -479,21 +518,9 @@ def test_sshx_wraps_a_remote_command(
     # The form of hyperspace attach. The command ends with exec and a comment, which must not
     # skip the cleanup.
     command = f'exec sh -c \'cat "$WLR_FWD_DIR/selected" >{seen}; exit 7\' # done'
-    subprocess.run(  # noqa: S603
-        [
-            str(SSHX),
-            "-t",
-            "-o",
-            "ConnectTimeout=10",
-            "-p",
-            "2222",
-            "--",
-            "example",
-            command,
-        ],
-        env=environment,
-        check=True,
-        capture_output=True,
+    run_sshx(
+        ["-t", "-o", "ConnectTimeout=10", "-p", "2222", "--", "example", command],
+        environment,
     )
     args = sent.read_text().split("\0")[:-1]
     split = args.index("--")
@@ -511,6 +538,8 @@ def test_sshx_wraps_a_remote_command(
             **os.environ,
             "HOME": str(remote_home),
             "WLR_FWD_DIR": str(remote_state),
+            "WLR_FWD_MACHINE": "example",
+            "SSH_TTY": TTY,
             "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
             "SSH_AUTH_SOCK": str(agent),
         },
@@ -534,9 +563,7 @@ def test_sshx_selects_the_pass_fwd_forward(
     pass_fwd = stub.with_name("wlr-pass-fwd")
     pass_fwd.write_text(f"#!/bin/sh\necho {sockets.make('pass-fwd-example')}\n")
     pass_fwd.chmod(0o755)
-    subprocess.run(  # noqa: S603
-        [str(SSHX), "example"], env=environment, check=True, capture_output=True
-    )
+    run_sshx(["example"], environment)
     args = sent.read_text().split("\0")[:-1]
     split = args.index("--")
     remote_sock = Path(args[args.index("-R") + 1].split(":")[0])
@@ -562,6 +589,8 @@ def test_sshx_selects_the_pass_fwd_forward(
                 "HOME": str(remote_home),
                 "SHELL": str(login_shell),
                 "WLR_FWD_DIR": str(remote_state),
+                "WLR_FWD_MACHINE": "example",
+                "SSH_TTY": TTY,
                 "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
             },
             check=True,
@@ -589,11 +618,19 @@ def test_sshx_options_after_host(env: dict[str, str], tmp_path: Path) -> None:
 
 
 def start_session(
-    pid: int, agent: Path, tty: str | None = None, client: str = "1.2.3.4 1"
+    pid: int,
+    agent: Path,
+    tty: str = TTY,
+    client: str = "1.2.3.4 1",
+    origin: str | None = None,
 ) -> None:
-    extra = {"SSH_CONNECTION": f"{client} 5.6.7.8 22", "SSH_AUTH_SOCK": str(agent)}
-    if tty is not None:
-        extra["SSH_TTY"] = tty
+    extra = {
+        "SSH_CONNECTION": f"{client} 5.6.7.8 22",
+        "SSH_AUTH_SOCK": str(agent),
+        "SSH_TTY": tty,
+    }
+    if origin is not None:
+        extra["WLR_FWD_ORIGIN"] = origin
     fwd("session-start", str(pid), extra=extra)
 
 
@@ -671,6 +708,228 @@ def test_watcher_drops_a_session_that_ends_without_cleanup(
     session.wait()
     wait_for(lambda: state(env, "ssh-agent.sock") == env["WLR_FWD_LOCAL_SSH"])
     assert list((Path(env["WLR_FWD_DIR"]) / "sessions").iterdir()) == []
+
+
+def test_session_without_terminal_is_not_registered(
+    env: dict[str, str], sockets: Sockets
+) -> None:
+    agent = sockets.make("remote-agent")
+    session = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    try:
+        fwd("select")
+        # A command of a script or a job, for example ssh -o BatchMode=yes HOST COMMAND.
+        fwd(
+            "session-start",
+            str(session.pid),
+            extra={
+                "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
+                "SSH_AUTH_SOCK": str(agent),
+            },
+        )
+        assert list((Path(env["WLR_FWD_DIR"]) / "sessions").iterdir()) == []
+        assert state(env, "ssh-agent.sock") == env["WLR_FWD_LOCAL_SSH"]
+        fwd("session-end", str(session.pid))
+        assert state(env, "ssh-agent.sock") == env["WLR_FWD_LOCAL_SSH"]
+        assert str(session.pid) not in Path(env["WLR_FWD_LOG"]).read_text()
+    finally:
+        session.kill()
+        session.wait()
+
+
+def test_sshx_without_terminal_does_not_select(
+    env: dict[str, str], sockets: Sockets, tmp_path: Path
+) -> None:
+    environment, sent = ssh_stub(tmp_path)
+    subprocess.run(  # noqa: S603
+        [str(SSHX), "-o", "BatchMode=yes", "example", "true"],
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        check=True,
+        capture_output=True,
+    )
+    args = sent.read_text().split("\0")[:-1]
+    split = args.index("--")
+    assert any(arg.startswith("ForwardAgent=") for arg in args[:split])
+    remote_command = " ".join(args[split + 2 :])
+    assert "session-start" not in remote_command
+
+    remote_home = tmp_path / "remote-home"
+    remote_home.mkdir()
+    (remote_home / ".wlrenv").symlink_to(REPO)
+    remote_state = tmp_path / "remote-state"
+    subprocess.run(  # noqa: S603
+        ["bash", "-c", remote_command],  # noqa: S607
+        env={
+            **os.environ,
+            "HOME": str(remote_home),
+            "WLR_FWD_DIR": str(remote_state),
+            "WLR_FWD_MACHINE": "example",
+            "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
+            "SSH_AUTH_SOCK": str(sockets.make("forwarded")),
+        },
+        check=True,
+        capture_output=True,
+    )
+    assert not (remote_state / "selected").exists()
+
+
+def test_end_of_a_session_that_is_not_selected_keeps_the_selection(
+    env: dict[str, str], sockets: Sockets
+) -> None:
+    idle_agent = sockets.make("idle-agent")
+    poll_agent = sockets.make("poll-agent")
+    here_agent = sockets.make("here-agent")
+    idle = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    poll = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    here = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    try:
+        # An old login from one machine, a short session from the same machine, and then the
+        # session that the user types in.
+        start_session(idle.pid, idle_agent, client="1.2.3.4 1")
+        start_session(poll.pid, poll_agent, client="1.2.3.4 2")
+        start_session(here.pid, here_agent, client="4.3.2.1 1")
+        assert selected(env) == str(here.pid)
+
+        fwd("session-end", str(poll.pid))
+        assert selected(env) == str(here.pid)
+        assert state(env, "ssh-agent.sock") == str(here_agent)
+        assert not (Path(env["WLR_FWD_DIR"]) / f"sessions/{poll.pid}.env").exists()
+        assert (
+            f"remove {poll.pid} (not selected; {here.pid} stays)"
+            in Path(env["WLR_FWD_LOG"]).read_text()
+        )
+    finally:
+        for session in (idle, poll, here):
+            session.kill()
+            session.wait()
+
+
+def test_agent_is_not_forwarded_back_to_its_machine(
+    env: dict[str, str], sockets: Sockets
+) -> None:
+    agent = sockets.make("remote-agent")
+    in_tmux = {"TMUX": "x"}
+    none = str(Path(env["WLR_FWD_DIR"]) / "no-agent")
+    session = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    try:
+        fwd("select")
+        back = fwd("forward-socket", "amygdalin.example.net", extra=in_tmux)
+        other = fwd("forward-socket", "elsewhere", extra=in_tmux)
+        assert os.readlink(back) == env["WLR_FWD_LOCAL_SSH_FWD"]
+        assert fwd("origin", extra=in_tmux) == "here"
+
+        start_session(session.pid, agent, origin="amygdalin")
+        assert fwd("origin", extra=in_tmux) == "amygdalin"
+        # A ControlMaster to the machine of the agent keeps its link, which now points at no
+        # agent. Other hosts get the agent of the selection.
+        assert os.readlink(back) == none
+        assert os.readlink(other) == str(agent)
+        result = subprocess.run(  # noqa: S603
+            [str(FWD), "forward-socket", "amygdalin.example.net"],
+            env={**os.environ, **in_tmux},
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 3
+        assert result.stdout.strip() == back
+
+        fwd("session-end", str(session.pid))
+        assert os.readlink(back) == env["WLR_FWD_LOCAL_SSH_FWD"]
+        assert os.readlink(other) == env["WLR_FWD_LOCAL_SSH_FWD"]
+    finally:
+        session.kill()
+        session.wait()
+
+
+def test_connection_back_from_a_remote_is_local(
+    env: dict[str, str], sockets: Sockets
+) -> None:
+    agent = sockets.make("looped-agent")
+    session = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    try:
+        start_session(session.pid, agent, origin="here")
+        assert selected(env) == str(session.pid)
+        assert state(env, "ssh-agent.sock") == env["WLR_FWD_LOCAL_SSH"]
+        assert fwd("kind", extra={"TMUX": "x"}) == "local"
+
+        plain = {
+            "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
+            "SSH_AUTH_SOCK": str(agent),
+            "WLR_FWD_ORIGIN": "HERE.example.net",
+        }
+        assert fwd("kind", extra=plain) == "local"
+        assert fwd("forward-socket", extra=plain) == env["WLR_FWD_LOCAL_SSH_FWD"]
+        result = subprocess.run(  # noqa: S603
+            [str(FWD), "forward-socket", "here"],
+            env={**os.environ, **plain},
+            capture_output=True,
+        )
+        assert result.returncode == 3
+    finally:
+        session.kill()
+        session.wait()
+
+
+def test_sshx_does_not_forward_an_agent_back_to_its_machine(
+    env: dict[str, str], sockets: Sockets, tmp_path: Path
+) -> None:
+    environment, sent = ssh_stub(tmp_path)
+    tools = Path(environment["PATH"].split(os.pathsep)[0])
+    (tools / "ssh").write_text(
+        '#!/bin/sh\n[ "$1" = -G ] && { echo "hostname example"; exit 0; }\n'
+        f'printf "%s\\0" "$@" >{sent}\n'
+    )
+    pass_fwd = tools / "wlr-pass-fwd"
+    pass_fwd.write_text("#!/bin/sh\nexit 1\n")
+    pass_fwd.chmod(0o755)
+    agent = sockets.make("agent-of-example")
+    session = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    try:
+        # The user is at example and logged in here from there.
+        start_session(session.pid, agent, origin="example")
+        run_sshx(["example"], environment)
+    finally:
+        session.kill()
+        session.wait()
+    args = sent.read_text().split("\0")[:-1]
+    split = args.index("--")
+    forward = next(arg for arg in args[:split] if arg.startswith("ForwardAgent="))
+    assert os.readlink(forward.removeprefix("ForwardAgent=")) == str(
+        Path(env["WLR_FWD_DIR"]) / "no-agent"
+    )
+    remote_command = " ".join(args[split + 2 :])
+    assert "WLR_FWD_ORIGIN" in remote_command
+    assert "WLR_FWD_IDENTITIES" not in remote_command
+
+    # On example, the session is the user at example, so it uses the agents of example.
+    remote_home = tmp_path / "remote-home"
+    remote_home.mkdir()
+    (remote_home / ".wlrenv").symlink_to(REPO)
+    remote_state = tmp_path / "remote-state"
+    seen = tmp_path / "seen"
+    login_shell = tmp_path / "login-shell"
+    login_shell.write_text(
+        f'#!/bin/sh\necho "$SSH_AUTH_SOCK" >{seen}\ncat "$WLR_FWD_DIR/selected" >>{seen}\n'
+    )
+    login_shell.chmod(0o755)
+    subprocess.run(  # noqa: S603
+        ["bash", "-c", remote_command],  # noqa: S607
+        env={
+            **os.environ,
+            "HOME": str(remote_home),
+            "SHELL": str(login_shell),
+            "WLR_FWD_DIR": str(remote_state),
+            "WLR_FWD_MACHINE": "example",
+            "SSH_TTY": TTY,
+            "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
+            "SSH_AUTH_SOCK": str(sockets.make("forwarded")),
+        },
+        check=True,
+        capture_output=True,
+    )
+    agent_line, selection = seen.read_text().splitlines()
+    assert agent_line == env["WLR_FWD_LOCAL_SSH"]
+    assert selection.split()[1] == "local"
 
 
 def test_focus_is_held_while_a_session_is_selected(
@@ -899,7 +1158,11 @@ def test_tmux_hooks_follow_attached_clients(
             return client, leader
 
         remote, remote_pty = attach(
-            {"SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22", "SSH_AUTH_SOCK": str(agent)}
+            {
+                "SSH_TTY": TTY,
+                "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
+                "SSH_AUTH_SOCK": str(agent),
+            }
         )
         wait_for(lambda: state(env, "ssh-agent.sock") == str(agent))
         # The client's own environment has no per-connection variables.
@@ -984,6 +1247,7 @@ def test_claude_session_start_points_a_background_session_at_the_selection(
             "session-start",
             str(session.pid),
             extra={
+                "SSH_TTY": TTY,
                 "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
                 "SSH_AUTH_SOCK": str(agent),
             },

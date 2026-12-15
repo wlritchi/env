@@ -55,6 +55,7 @@ wlr_tmux_clean_env=(
     -u WLR_FWD_GPG_SOCK
     -u WLR_FWD_KIND
     -u WLR_FWD_IDENTITIES
+    -u WLR_FWD_ORIGIN
     -u GIT_CONFIG_COUNT
     -u TMUX
     -u TMUX_PANE

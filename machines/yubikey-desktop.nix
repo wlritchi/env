@@ -27,11 +27,24 @@ let
   pinentry = "${pkgs.wayprompt}/bin/pinentry-wayprompt";
   # ssh-agent asks with SSH_ASKPASS_PROMPT=confirm for keys added with -c, and
   # with SSH_ASKPASS_PROMPT=none to tell the user to touch the key.
+  # While a confirmation is open, ssh-agent answers no other request. Each
+  # ControlMaster that forwards the agent waits for an answer when it opens an
+  # agent channel, so a dialog on a screen that nobody looks at would stop ssh
+  # through those masters. So a confirmation without an answer is a Deny after
+  # confirmTimeout seconds.
+  confirm =
+    if cfg.confirmTimeout == null then
+      "${pkgs.wayprompt}/bin/wayprompt"
+    else
+      "${pkgs.coreutils}/bin/timeout ${toString cfg.confirmTimeout} ${pkgs.wayprompt}/bin/wayprompt";
+  confirmNote = lib.optionalString (
+    cfg.confirmTimeout != null
+  ) " (Deny after ${toString cfg.confirmTimeout} s)";
   askpass = pkgs.writeShellScript "wlr-ssh-askpass" ''
     case "''${SSH_ASKPASS_PROMPT:-}" in
       confirm)
-        exec ${pkgs.wayprompt}/bin/wayprompt --title "SSH key request" \
-          --description "$*" --button-ok Allow --button-cancel Deny >/dev/null
+        exec ${confirm} --title "SSH key request" \
+          --description "$*${confirmNote}" --button-ok Allow --button-cancel Deny >/dev/null
         ;;
       none)
         exec ${pkgs.wayprompt}/bin/wayprompt --title "SSH key request" \
@@ -52,6 +65,12 @@ in
       default = null;
       example = 28800;
       description = "Maximum lifetime in seconds of keys in both ssh-agents. Null keeps keys until logout.";
+    };
+
+    confirmTimeout = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = 60;
+      description = "Seconds until a key confirmation of the forwarding agent without an answer is a Deny. Null waits without a limit.";
     };
   };
 

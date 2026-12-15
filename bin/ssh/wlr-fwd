@@ -16,8 +16,10 @@ set -euo pipefail
 #                                    selected
 #   wlr-fwd register PID             record the environment of the caller for tmux client PID
 #   wlr-fwd session-start PID        register a plain sshx session, select it, and start its
-#                                    watcher
-#   wlr-fwd session-end PID          remove a plain sshx session and select again
+#                                    watcher; a session without a terminal (SSH_TTY) is not
+#                                    registered
+#   wlr-fwd session-end PID          remove a plain sshx session, and select again if it was
+#                                    selected
 #   wlr-fwd session-watch PID        (the watcher) select session PID when its terminal gets
 #                                    input, select a held client that gets input, and remove
 #                                    PID when it ends
@@ -27,7 +29,11 @@ set -euo pipefail
 #   wlr-fwd kind                     print local, remote, or none for the caller
 #   wlr-fwd local-socket ssh|ssh-fwd|gpg
 #                                    print the socket of a local agent
-#   wlr-fwd forward-socket           print the agent socket that sshx forwards
+#   wlr-fwd forward-socket [HOST]    print the agent socket that sshx forwards (to HOST); exit 3
+#                                    if the agent of the selection is on HOST, which then gets
+#                                    no agent
+#   wlr-fwd origin                   print the machine of the agent that sshx forwards (for
+#                                    WLR_FWD_ORIGIN)
 #   wlr-fwd gpg-forward-socket HOST  print the pass-fwd socket that sshx forwards to HOST
 #   wlr-fwd tmux-setup [--socket PATH]
 #                                    set the tmux global environment and select
@@ -37,7 +43,8 @@ set -euo pipefail
 # Each selection and hold is logged to ~/.local/state/wlrenv/wlr-fwd.log (WLR_FWD_LOG overrides
 # it). WLR_FWD_DIR overrides the state directory. WLR_FWD_WATCH_INTERVAL sets the seconds between two
 # checks of a session watcher (default 3). WLR_FWD_LOCAL_SSH, WLR_FWD_LOCAL_SSH_FWD, and
-# WLR_FWD_LOCAL_GPG override the local agent sockets. The local identity order is
+# WLR_FWD_LOCAL_GPG override the local agent sockets. WLR_FWD_MACHINE overrides the name of this
+# machine (default: uname -n without the domain). The local identity order is
 # ~/.config/wlrenv/ssh-identities (custom.ssh-identities.order in machines/ssh-identities.nix).
 #
 # Dependencies: tmux (for tmux clients); gpgconf and wlr-pass-fwd (optional)
@@ -83,7 +90,29 @@ ensure_dir() {
     mkdir -p "$dir"
     check_dir
     chmod 700 "$dir"
-    mkdir -p "$dir/clients" "$dir/sessions" "$dir/gpg-fwd" "$dir/held"
+    mkdir -p "$dir/clients" "$dir/sessions" "$dir/gpg-fwd" "$dir/ssh-fwd" "$dir/held"
+}
+
+# Print the short name of a machine in lower case: the first label of a host name. sshx sends the
+# machine of the forwarded agent in this form as WLR_FWD_ORIGIN. Print nothing for a name with
+# other characters, or for an address, so that it never matches.
+short_name() {
+    local name="${1%%.*}"
+    [[ $1 =~ ^[0-9.]+$ || $1 == *:* ]] && return 0
+    [[ $name =~ ^[A-Za-z0-9_-]+$ ]] || return 0
+    printf '%s\n' "$name" | tr '[:upper:]' '[:lower:]'
+}
+
+machine_name() {
+    short_name "${WLR_FWD_MACHINE:-$(uname -n)}"
+}
+
+# True if both names are the same machine. An empty or unknown name matches nothing.
+same_machine() {
+    local first second
+    first="$(short_name "$1")"
+    second="$(short_name "$2")"
+    [ -n "$first" ] && [ "$first" = "$second" ]
 }
 
 lock() {
@@ -204,24 +233,31 @@ valid_identities() {
     done
 }
 
-# Set kind, ssh_target, ssh_fwd_target, gpg_target, and identities from the values of
-# SSH_CONNECTION, SSH_AUTH_SOCK, WLR_FWD_GPG_SOCK, WLR_FWD_KIND, and WLR_FWD_IDENTITIES of a
-# client.
+# Set kind, ssh_target, ssh_fwd_target, gpg_target, identities, and origin from the values of
+# SSH_CONNECTION, SSH_AUTH_SOCK, WLR_FWD_GPG_SOCK, WLR_FWD_KIND, WLR_FWD_IDENTITIES, and
+# WLR_FWD_ORIGIN of a client. origin is the machine of the agents, or empty if it is not known.
 describe_values() {
-    local connection="$1" agent="$2" gpg="$3" forced="$4"
+    local connection="$1" agent="$2" gpg="$3" forced="$4" self
     identities=
     if [ -n "${5:-}" ]; then
         identities="$(valid_identities "$5")"
     fi
+    origin="$(short_name "${6:-}")"
+    self="$(machine_name)"
     if [ "$forced" = none ]; then
         kind=none
     elif [ -z "$connection" ]; then
+        kind=local
+    elif [ -n "$self" ] && [ "$origin" = "$self" ]; then
+        # A connection back from a remote that uses the agents of this machine: the user is at
+        # this machine. Use the local agents, not the forward that goes through the remote.
         kind=local
     else
         kind=remote
     fi
     case "$kind" in
         local)
+            origin="$self"
             ssh_target="$(local_socket ssh)"
             ssh_fwd_target="$(local_socket ssh-fwd)"
             gpg_target="$(local_socket gpg)"
@@ -240,11 +276,18 @@ describe_values() {
             ssh_fwd_target="$ssh_target"
             ;;
         none)
+            origin=''
             ssh_target="$none"
             ssh_fwd_target="$none"
             gpg_target="$none"
             ;;
     esac
+}
+
+# Describe the caller from its own environment (for a plain ssh shell).
+describe_caller() {
+    describe_values "$caller_connection" "${SSH_AUTH_SOCK:-}" "${WLR_FWD_GPG_SOCK:-}" \
+        "${WLR_FWD_KIND:-}" "" "${WLR_FWD_ORIGIN:-}"
 }
 
 # Print the file with the environment of a client: its registration file or /proc/PID/environ.
@@ -277,7 +320,7 @@ client_host() {
 # Read NUL-separated NAME=VALUE entries (a registration file or /proc/PID/environ) and describe
 # that client. A client with no readable environment counts as local.
 describe_client() {
-    local pid="$1" source entry connection='' agent='' gpg='' forced='' list=''
+    local pid="$1" source entry connection='' agent='' gpg='' forced='' list='' from=''
     source="$(client_source "$pid")"
     if [ -n "$source" ]; then
         while IFS= read -r -d '' entry; do
@@ -287,10 +330,11 @@ describe_client() {
                 WLR_FWD_GPG_SOCK=*) gpg="${entry#*=}" ;;
                 WLR_FWD_KIND=*) forced="${entry#*=}" ;;
                 WLR_FWD_IDENTITIES=*) list="${entry#*=}" ;;
+                WLR_FWD_ORIGIN=*) from="${entry#*=}" ;;
             esac
         done <"$source" 2>/dev/null || true
     fi
-    describe_values "$connection" "$agent" "$gpg" "$forced" "$list"
+    describe_values "$connection" "$agent" "$gpg" "$forced" "$list" "$from"
 }
 
 # Print the value of NAME in a registration file.
@@ -351,7 +395,7 @@ write_registration() {
     local file="$1" name
     {
         for name in SSH_CONNECTION SSH_CLIENT SSH_TTY SSH_AUTH_SOCK WLR_FWD_GPG_SOCK WLR_FWD_KIND \
-            WLR_FWD_IDENTITIES; do
+            WLR_FWD_IDENTITIES WLR_FWD_ORIGIN; do
             if [ -n "${!name:-}" ]; then
                 printf '%s=%s\0' "$name" "${!name}"
             fi
@@ -436,7 +480,7 @@ apply_identities() {
 }
 
 apply() {
-    local gpg_host local_target
+    local gpg_host local_target link ssh_host
     point "$dir/ssh-agent.sock" "$ssh_target"
     point "$dir/ssh-agent-fwd.sock" "$ssh_fwd_target"
     point "$dir/gpg-agent.sock" "$gpg_target"
@@ -449,9 +493,29 @@ apply() {
             point "$gpg_host.sock" "$gpg_target"
         fi
     done
+    for link in "$dir"/ssh-fwd/*.sock; do
+        [ -L "$link" ] || continue
+        ssh_host="${link##*/}"
+        point "$link" "$(forward_target "${ssh_host%.sock}")"
+    done
     printf '%s\n' "$kind" >"$dir/kind.tmp.$$"
     mv -f "$dir/kind.tmp.$$" "$dir/kind"
+    printf '%s\n' "$origin" >"$dir/origin.tmp.$$"
+    mv -f "$dir/origin.tmp.$$" "$dir/origin"
     apply_identities
+}
+
+# Print the target of the agent link that sshx forwards to HOST, from the values that
+# describe_values set. If the agents are on HOST, an agent request from HOST would go back to
+# HOST through the connections in both directions. A ControlMaster waits for the agent each time it
+# opens an agent channel, so a request that waits there (for example for a confirmation) can stop
+# the masters in both directions. HOST uses its own agents, so forward none.
+forward_target() {
+    if same_machine "$1" "$origin"; then
+        printf '%s\n' "$none"
+    else
+        printf '%s\n' "$ssh_fwd_target"
+    fi
 }
 
 cmd_identities() {
@@ -578,7 +642,7 @@ borrow_agents() {
 # client can have recent activity without the user at it, for example from focus events.
 cmd_select() {
     local socket='' want='' gone='' focus='' best='' best_activity=-1 activity pid file
-    local gone_host='' near='' near_activity=-1 reason=activity
+    local gone_host='' near='' near_activity=-1 reason=activity current
     while [ $# -gt 0 ]; do
         case "$1" in
             --socket) socket="$2"; shift 2 ;;
@@ -592,6 +656,18 @@ cmd_select() {
     lock
     if [ -n "$gone" ]; then
         gone_host="$(client_host "$gone")"
+        # The end of a client or session that is not selected tells nothing about where the
+        # user is. Keep a live selection.
+        current="$(selected_pid)"
+        if [ -n "$current" ] && [ "$current" != "$gone" ] &&
+            { [ "$current" = none ] || kill -0 "$current" 2>/dev/null; }; then
+            if [ -f "$dir/clients/$gone.env" ] || [ -f "$dir/sessions/$gone.env" ]; then
+                log "remove $gone (not selected; $current stays)"
+            fi
+            rm -f "$dir/clients/$gone.env"
+            remove_session "$gone"
+            return 0
+        fi
         rm -f "$dir/clients/$gone.env"
         remove_session "$gone"
     fi
@@ -723,8 +799,7 @@ caller_is_plain_ssh() {
 
 cmd_kind() {
     if caller_is_plain_ssh; then
-        describe_values "$caller_connection" "${SSH_AUTH_SOCK:-}" "${WLR_FWD_GPG_SOCK:-}" \
-            "${WLR_FWD_KIND:-}"
+        describe_caller
         printf '%s\n' "$kind"
     elif [ -f "$dir/kind" ]; then
         cat "$dir/kind"
@@ -733,13 +808,42 @@ cmd_kind() {
     fi
 }
 
+check_host() {
+    if [[ ! $1 =~ ^[A-Za-z0-9._-]+$ ]]; then
+        echo "wlr-fwd: unsupported host name: $1" >&2
+        exit 2
+    fi
+}
+
+# With HOST, print a link that follows the selection, as gpg-forward-socket does, so that a
+# ControlMaster to HOST uses the agent of the selection at the time of each request. The link
+# points at no agent while the agent of the selection is on HOST (see forward_target). Exit 3 in
+# that case, so that sshx sends no identity order for it. A plain ssh shell has no link, so it
+# prints nothing then.
 cmd_forward_socket() {
-    local socket
+    local host="${1:-}" socket
+    [ -z "$host" ] || check_host "$host"
     if caller_is_plain_ssh; then
-        socket="${SSH_AUTH_SOCK:-}"
+        describe_caller
+        if [ -n "$host" ] && same_machine "$host" "$origin"; then
+            return 3
+        fi
+        socket="$ssh_fwd_target"
     else
         [ -L "$dir/ssh-agent-fwd.sock" ] || cmd_select
         socket="$dir/ssh-agent-fwd.sock"
+        if [ -n "$host" ]; then
+            ensure_dir
+            lock
+            ssh_fwd_target="$(readlink "$socket" 2>/dev/null || echo "$none")"
+            origin="$(selected_origin)"
+            socket="$dir/ssh-fwd/$host.sock"
+            point "$socket" "$(forward_target "$host")"
+            if same_machine "$host" "$origin"; then
+                printf '%s\n' "$socket"
+                return 3
+            fi
+        fi
     fi
     if [ -n "$socket" ] && [ -S "$socket" ]; then
         printf '%s\n' "$socket"
@@ -748,12 +852,28 @@ cmd_forward_socket() {
     fi
 }
 
+# Print the machine of the agents of the selection. State from before the origin file has none, so
+# use the kind there.
+selected_origin() {
+    if [ -f "$dir/origin" ]; then
+        cat "$dir/origin"
+    elif [ "$(cat "$dir/kind" 2>/dev/null || echo local)" = local ]; then
+        machine_name
+    fi
+}
+
+cmd_origin() {
+    if caller_is_plain_ssh; then
+        describe_caller
+    else
+        origin="$(selected_origin)"
+    fi
+    [ -z "$origin" ] || printf '%s\n' "$origin"
+}
+
 cmd_gpg_forward_socket() {
     local host="$1" local_target current_kind
-    if [[ ! $host =~ ^[A-Za-z0-9._-]+$ ]]; then
-        echo "wlr-fwd: unsupported host name: $host" >&2
-        return 2
-    fi
+    check_host "$host"
     if caller_is_plain_ssh; then
         if [ -n "${WLR_FWD_GPG_SOCK:-}" ] && [ -S "$WLR_FWD_GPG_SOCK" ]; then
             printf '%s\n' "$WLR_FWD_GPG_SOCK"
@@ -794,7 +914,7 @@ cmd_tmux_setup() {
         "${tmux_cmd[@]}" set-environment -g PASSWORD_STORE_GPG_OPTS "--homedir $HOME/.gnupg-fwd"
     fi
     for name in SSH_CONNECTION SSH_CLIENT SSH_TTY SSH_AGENT_PID WLR_FWD_GPG_SOCK WLR_FWD_KIND \
-        WLR_FWD_IDENTITIES GIT_CONFIG_COUNT; do
+        WLR_FWD_IDENTITIES WLR_FWD_ORIGIN GIT_CONFIG_COUNT; do
         "${tmux_cmd[@]}" set-environment -g -u "$name" 2>/dev/null || true
     done
     # A tmux session that has its own copy of a variable hides the global value, so remove the
@@ -870,6 +990,10 @@ case "$command" in
         write_registration "$dir/clients/$1.env"
         ;;
     session-start)
+        # A session without a terminal runs a command, for example a script or a job that polls
+        # this machine. It shows nothing about where the user is, so it does not take part in the
+        # selection. Its command uses the agents of its own connection (caller_is_plain_ssh).
+        [ -n "${SSH_TTY:-}" ] || exit 0
         ensure_dir
         link_ssh_dir
         write_registration "$dir/sessions/$1.env"
@@ -897,7 +1021,10 @@ case "$command" in
         local_socket "$1"
         ;;
     forward-socket)
-        cmd_forward_socket
+        cmd_forward_socket "$@"
+        ;;
+    origin)
+        cmd_origin
         ;;
     gpg-forward-socket)
         cmd_gpg_forward_socket "$1"

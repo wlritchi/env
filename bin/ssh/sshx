@@ -5,7 +5,9 @@ set -euo pipefail
 # - if running inside tmux, set WLR_TMUX=n on the remote to avoid tmux-in-tmux
 # - forward the ssh-agent whose keys need a confirmation on this machine, and send the SSH
 #   identity order of the machine that the user is at, so that ssh and git on the remote ask for
-#   the same YubiKey first (see docs/specs/2026-11-29-ssh-identity-order-design.md)
+#   the same YubiKey first (see docs/specs/2026-11-29-ssh-identity-order-design.md); do not
+#   forward an agent back to the machine that it is on
+# - if stdin is a terminal, make the session the selected client on the remote
 # - if pass-fwd is running, forward its socket for the host so that pass on the remote can
 #   decrypt with the local YubiKey (see docs/specs/2026-10-09-pass-forwarding-design.md)
 # docs/specs/2026-11-29-agent-selection-design.md describes which agents these are, also when
@@ -89,17 +91,37 @@ fi
 if [ "$("$fwd" kind 2>/dev/null || echo local)" = local ]; then
     "$script_dir/wlr-ssh-add" || true
 fi
-agent_sock="$("$fwd" forward-socket 2>/dev/null || true)"
 
 # pass-fwd identifies the remote by the local socket, so use the host name that ssh
-# verifies the host key for.
+# verifies the host key for. wlr-fwd compares the same name with the machine of the agent.
 pass_fwd_sock=
 pass_fwd_host="$(ssh -G "${args[@]}" -- "$dest" 2>/dev/null | awk '$1 == "hostname" { print $2; exit }')"
 if [ -n "$pass_fwd_host" ]; then
     pass_fwd_sock="$("$fwd" gpg-forward-socket "$pass_fwd_host" 2>/dev/null || true)"
 fi
 
-if [ -z "$apply_tmux_fix$agent_sock$pass_fwd_sock" ] && { [ -z "$remote_exec" ] || [ -n "$command_given" ]; }; then
+# Exit status 3: the agent is on the remote itself. Then the socket (if any) is a link to no
+# agent, and the remote uses its own agents. A ControlMaster to the remote keeps the link, which
+# follows later selections.
+agent_status=0
+agent_sock="$("$fwd" forward-socket ${pass_fwd_host:+"$pass_fwd_host"} 2>/dev/null)" || agent_status=$?
+if [ "$agent_status" != 0 ] && [ "$agent_status" != 3 ]; then
+    agent_sock=
+fi
+# The machine of the agent, so that the remote can recognize its own agent.
+origin=
+if [ -n "$agent_sock" ] || [ "$agent_status" = 3 ]; then
+    origin="$("$fwd" origin 2>/dev/null || true)"
+fi
+
+# Only a session that the user types in shows where the user is. A script, a job, or a
+# BatchMode command must not move the selection on the remote.
+interactive=
+if [ -t 0 ]; then
+    interactive=y
+fi
+
+if [ -z "$apply_tmux_fix$agent_sock$pass_fwd_sock$origin" ] && { [ -z "$remote_exec" ] || [ -n "$command_given" ]; }; then
     # nothing to do, run ssh directly
     exec ssh "${original[@]}"
 fi
@@ -126,15 +148,27 @@ if [ -n "$agent_sock" ]; then
     # order. wlr-fwd prints only keys of the form TYPE BASE64, which contain no quote, so the list
     # can go in single quotes.
     "$fwd" ensure >/dev/null 2>&1 || true
-    identities="$("$fwd" identities 2>/dev/null || true)"
+    if [ "$agent_status" = 0 ]; then
+        identities="$("$fwd" identities 2>/dev/null || true)"
+    fi
     args+=(-o "ForwardAgent=$agent_sock")
 fi
-if [ -n "$agent_sock$pass_fwd_sock" ]; then
-    # Make this connection the selected client on the remote, for its tmux panes and services.
+if [ -n "$agent_sock$pass_fwd_sock$origin" ]; then
     # Each part goes before the parts above it, so the pass-fwd part below runs first and
     # session-start registers its WLR_FWD_GPG_SOCK.
-    cmd='wlr_fwd="$HOME/.wlrenv/bin/ssh/wlr-fwd"; if [ -x "$wlr_fwd" ]; then "$wlr_fwd" session-start "$$" || true; fi; '"$cmd"
-    cleanup+='if [ -x "$wlr_fwd" ]; then "$wlr_fwd" session-end "$$" || true; fi; '
+    part=
+    if [ -n "$interactive" ]; then
+        # Make this connection the selected client on the remote, for its tmux panes and
+        # services. wlr-fwd also ignores a session without a terminal.
+        part='if [ -x "$wlr_fwd" ]; then "$wlr_fwd" session-start "$$" || true; fi; '
+        cleanup+='if [ -x "$wlr_fwd" ]; then "$wlr_fwd" session-end "$$" || true; fi; '
+    fi
+    if [ -n "$origin" ]; then
+        # On the machine of the agent, wlr-fwd gives the kind local. Use the agent of that
+        # machine directly, not the forward that goes back through this machine.
+        part='if [ -x "$wlr_fwd" ] && [ "$("$wlr_fwd" kind 2>/dev/null)" = local ] && own_agent="$("$wlr_fwd" local-socket ssh 2>/dev/null)"; then export SSH_AUTH_SOCK="$own_agent"; fi; '"$part"
+    fi
+    cmd='wlr_fwd="$HOME/.wlrenv/bin/ssh/wlr-fwd"; '"$part$cmd"
 fi
 if [ -n "$pass_fwd_sock" ]; then
     # Use a new remote path for each connection. A stale socket from an earlier
@@ -152,6 +186,10 @@ fi
 if [ -n "$identities" ]; then
     # Before session-start and the --exec command, so that wlr-fwd registers the list.
     cmd="export WLR_FWD_IDENTITIES='$identities'; $cmd"
+fi
+if [ -n "$origin" ]; then
+    # wlr-fwd prints only letters, digits, "_", and "-".
+    cmd="export WLR_FWD_ORIGIN='$origin'; $cmd"
 fi
 if [ -n "$cleanup" ]; then
     cmd="cleanup() { $cleanup}; trap cleanup EXIT; $cmd"
