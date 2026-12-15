@@ -5,7 +5,10 @@
 # Upstream runs the server as a PEP 723 uv script. Here its few dependencies
 # come from nixpkgs instead of the uv lock, so the service never resolves
 # packages at start. The server and the admin scripts import ../lib by a path
-# relative to themselves, so the tree keeps the upstream layout.
+# relative to themselves, so the tree keeps the upstream layout. When upstream
+# adds a dependency to the PEP 723 header of server/hyperspace-server.py, add
+# it to `python` below. installCheckPhase fails the build if a lib module
+# cannot import.
 # hyperspace-protocol is pure Python with no install-time steps (its version
 # comes from git tags, which a source tarball does not have), so it goes on
 # PYTHONPATH instead of being built.
@@ -19,6 +22,7 @@
 
 let
   python = python3.withPackages (ps: [
+    ps.prometheus-client
     ps.starlette
     ps.uvicorn
     ps.zstandard
@@ -52,9 +56,24 @@ stdenvNoCC.mkDerivation {
     wrap hyperspace-new-credential scripts/new-credential.py
     wrap hyperspace-revoke-credential scripts/revoke-credential.py
     wrap hyperspace-purge scripts/purge.py
+    wrap hyperspace-recheck-conflict scripts/recheck-conflict.py
     wrap hyperspace-stats scripts/stats.py
 
     runHook postInstall
+  '';
+
+  doInstallCheck = true;
+  installCheckPhase = ''
+    runHook preInstallCheck
+
+    share="$out/share/hyperspace"
+    for module in "$share"/lib/*.py; do
+      name=$(basename "$module" .py)
+      PYTHONPATH="$share/lib:$share/protocol/src" "${python}/bin/python" -c "import $name" \
+        || { echo "cannot import lib/$name.py: add its dependency to python" >&2; exit 1; }
+    done
+
+    runHook postInstallCheck
   '';
 
   meta = {
