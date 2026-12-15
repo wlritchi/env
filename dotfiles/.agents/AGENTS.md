@@ -62,6 +62,13 @@ For large models with a canonical tool to use them (e.g. `ollama`), check that t
 without a canonical tool, or without a canonical location for this tool, ask me (e.g. Stable
 Diffusion models).
 
+# tmux test servers
+
+My own tmux sessions are on the default server. A server that you start to test something must
+have its own socket name: use `tmux -L NAME` (only the server named `default` restores and saves
+my sessions), and give the same `-L NAME` on every later command, including `kill-server`. Do not
+use `TMUX_TMPDIR` alone to separate a test server, because its socket is still named `default`.
+
 # Memory notes
 
 In addition to the house-style examples, these are also save-worthy:

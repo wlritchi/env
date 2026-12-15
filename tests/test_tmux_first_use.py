@@ -264,3 +264,24 @@ def test_window_gets_the_global_path_not_the_callers(
     )
     wait_for(out.exists)
     assert str(REPO / "bin/tmux") in out.read_text().strip().split(":")
+
+
+def test_named_server_does_not_restore_or_select(env: dict[str, str]) -> None:
+    """A test server from `tmux -L NAME` must not act on the user's sessions or agents."""
+    try:
+        tmux("-L", "scratch", "new-session", "-d", "-s", "mine", "sleep 300")
+        # wlr-tmux-on-start would set @wlr-started and call the restore script within a second.
+        time.sleep(2)
+        assert tmux("-L", "scratch", "show-options", "-gqv", "@wlr-started") == ""
+        assert restores(env) == 0
+        assert tmux("-L", "scratch", "list-sessions", "-F", "#{session_name}") == "mine"
+        assert "wlr-fwd" not in tmux("-L", "scratch", "show-hooks", "-g")
+        assert not Path(env["WLR_FWD_DIR"]).exists()
+        # The settings and keys still apply.
+        assert tmux("-L", "scratch", "show-options", "-gv", "prefix") == "C-a"
+    finally:
+        subprocess.run(
+            ["tmux", "-L", "scratch", "kill-server"],  # noqa: S607
+            check=False,
+            capture_output=True,
+        )

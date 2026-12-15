@@ -52,6 +52,11 @@ full timeout. A server that started more than two minutes before the hook runs (
 before this change, at its first `source-file`) has live sessions, so the hook only sets
 `@wlr-ready` there. `@continuum-restore` is off. tmux-continuum still does the periodic saves.
 
+Only a server whose socket is named `default` loads the plugins, runs `wlr-tmux-on-start`, and
+runs the `wlr-fwd` setup and hooks. A server from `tmux -L NAME` or `tmux -S PATH`, such as an
+agent's test server, gets only the settings and keys. Without this, such a server restored copies
+of the user's sessions, and its continuum saves replaced the saves of the real server.
+
 ### Canonical global environment
 
 The process that starts the server gives the server its environment. To make the global
