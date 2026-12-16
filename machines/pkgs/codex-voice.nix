@@ -1,6 +1,6 @@
 {
-  alsa-lib,
-  autoPatchelfHook,
+  cmake,
+  fetchFromGitHub,
   fetchurl,
   lib,
   pipewire,
@@ -10,44 +10,36 @@
 }:
 
 let
-  # nixpkgs 26.11 has Voxtype 1.1.1. Only the CPU transcriber is needed here.
-  version = "1.3.2";
-  release =
-    {
-      aarch64-linux = {
-        suffix = "aarch64-cpu";
-        hash = "sha256-O2Aid9ML3Kx9dK/YPMfX40+1lebaw6z1W5L+SoaL+tQ=";
-      };
-      x86_64-linux = {
-        suffix = "x86_64-baseline";
-        hash = "sha256-CCrbEnr86KDaW/yyuU/eD1fhNm6cR1pZ1cH5roOr7r8=";
-      };
-    }
-    .${stdenv.hostPlatform.system};
-  voxtype = stdenv.mkDerivation {
-    pname = "voxtype";
-    inherit version;
-    src = fetchurl {
-      url = "https://github.com/peteonrails/voxtype/releases/download/v${version}/voxtype-${version}-linux-${release.suffix}";
-      inherit (release) hash;
+  transcribe = stdenv.mkDerivation (finalAttrs: {
+    pname = "transcribe-cpp";
+    version = "0.6.0";
+    src = fetchFromGitHub {
+      owner = "handy-computer";
+      repo = "transcribe.cpp";
+      tag = "v${finalAttrs.version}";
+      hash = "sha256-ExSBAUURQoSt5wpiyPzTqJWJgsoa3u36v8/FHhbw3nY=";
     };
-    dontUnpack = true;
-    nativeBuildInputs = [ autoPatchelfHook ];
-    buildInputs = [
-      alsa-lib
-      stdenv.cc.cc.lib
+    nativeBuildInputs = [ cmake ];
+    cmakeFlags = [
+      "-DTRANSCRIBE_BUILD_TESTS=OFF"
+      "-DGGML_NATIVE=OFF"
     ];
-    installPhase = ''install -Dm755 "$src" "$out/bin/voxtype"'';
-  };
+    buildFlags = [ "transcribe-cli" ];
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 bin/transcribe-cli "$out/bin/transcribe-cli"
+      runHook postInstall
+    '';
+  });
   model = fetchurl {
-    url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en.bin";
-    hash = "sha256-oDd5yG3zMjB19eeWyyzlAp8A7Ihp7uP9+4l6/jbG0AI=";
+    url = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf";
+    hash = "sha256-KvsWvOA+dfLCWu/D28Dquoc0qYpt2zu6UBR9a2/LzYk=";
   };
 in
 writeShellApplication {
   name = "wlr-codex-voice";
   text = ''
     exec ${python3}/bin/python3 ${../../src/wlrenv/codex_voice.py} \
-      ${lib.getExe' pipewire "pw-record"} ${voxtype}/bin/voxtype ${model} "$@"
+      ${lib.getExe' pipewire "pw-record"} ${transcribe}/bin/transcribe-cli ${model} "$@"
   '';
 }

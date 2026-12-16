@@ -1,4 +1,4 @@
-"""Hold Space in the Codex TUI to dictate. Requires Linux, pw-record and Voxtype."""
+"""Hold Space in the Codex TUI to dictate. Requires Linux, pw-record and transcribe.cpp."""
 
 import errno
 import os
@@ -11,6 +11,7 @@ import tempfile
 import termios
 import time
 import tty
+import wave
 from contextlib import suppress
 from pathlib import Path
 from types import FrameType
@@ -41,18 +42,29 @@ def status(message: str) -> None:
         )
 
 
+def has_audio(path: Path) -> bool:
+    # Nano can hallucinate entire sentences on a muted input. Check for
+    # digital silence in the signed PCM payload without rejecting quiet speech.
+    try:
+        with wave.open(str(path), 'rb') as wav:
+            while frames := wav.readframes(16000):
+                if any(frames):
+                    return True
+    except (FileNotFoundError, EOFError, wave.Error):
+        return False
+    return False
+
+
 def transcript(output: bytes) -> bytes:
-    # Even --quiet in 1.3.2 prints WAV diagnostics followed by a blank line.
-    _, _, body = output.partition(b'\n\n')
     # No terminal controls, embedded paste delimiters, or synthetic Enter.
-    text = ' '.join(body.decode(errors='replace').split())
+    text = ' '.join(output.decode(errors='replace').split())
     text = ''.join(c for c in text if c.isprintable()).strip()
     return PASTE + text.encode() + END_PASTE if text else b''
 
 
 class Dictation:
     def __init__(
-        self, directory: Path, recorder: str, voxtype: str, model: str
+        self, directory: Path, recorder: str, transcriber: str, model: str
     ) -> None:
         self.wav = directory / 'voice.wav'
         self.result = directory / 'result'
@@ -69,17 +81,14 @@ class Dictation:
             str(self.wav),
         ]
         self.transcribe = [
-            voxtype,
+            transcriber,
             '-q',
-            '-c',
-            '/dev/null',
-            '--engine',
-            'whisper',
-            '--whisper-mode',
-            'local',
-            '--model',
+            '-m',
             model,
-            'transcribe',
+            '-l',
+            'en',
+            '-o',
+            str(self.result),
             str(self.wav),
         ]
         self.process: subprocess.Popen[bytes] | None = None
@@ -116,17 +125,17 @@ class Dictation:
         self.process.send_signal(signal.SIGINT)
         # pw-record exits 1 on SIGINT even after finalizing a valid WAV.
         self.process.wait(timeout=1)
-        if not self.wav.exists() or self.wav.stat().st_size <= 44:
+        if not has_audio(self.wav):
             self.cancel()
             status('No audio recorded. Check the PipeWire input.')
             return
-        with self.result.open('wb') as output:
-            self.process = subprocess.Popen(  # noqa: S603
-                self.transcribe,
-                stdin=subprocess.DEVNULL,
-                stdout=output,
-                stderr=subprocess.DEVNULL,
-            )
+        # Only -o contains plain text. stdout also includes CLI diagnostics.
+        self.process = subprocess.Popen(  # noqa: S603
+            self.transcribe,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         self.recording = False
         self.deadline = now + 60
         status('Transcribing · Esc cancels')
@@ -151,7 +160,7 @@ class Dictation:
                     else transcript(self.result.read_bytes())
                 )
                 self.cancel()
-                status('Draft inserted' if data else 'No transcript from Voxtype')
+                status('Draft inserted' if data else 'No transcript from Cohere Nano')
                 return data
         if now - self.last_space >= RELEASE:
             self.ignore_repeats = False
@@ -268,7 +277,7 @@ def terminate(signum: int, _frame: FrameType | None) -> None:
 
 
 def main() -> int:
-    recorder, voxtype, model, *args = sys.argv[1:]
+    recorder, transcriber, model, *args = sys.argv[1:]
     codex = shutil.which('codex')
     if not codex:
         sys.exit('wlr-codex-voice requires codex on PATH')
@@ -283,7 +292,7 @@ def main() -> int:
     original = tty.setraw(0)
     try:
         with tempfile.TemporaryDirectory(dir=os.getenv('XDG_RUNTIME_DIR')) as directory:
-            voice = Dictation(Path(directory), recorder, voxtype, model)
+            voice = Dictation(Path(directory), recorder, transcriber, model)
             try:
                 relay(master, voice)
             finally:

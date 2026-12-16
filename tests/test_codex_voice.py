@@ -1,4 +1,5 @@
 import signal
+import wave
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -12,7 +13,7 @@ from wlrenv import codex_voice as voice
 def session(tmp_path: Path, mocker: MockerFixture) -> voice.Dictation:
     mocker.patch.object(voice, 'status')
     mocker.patch.object(voice.subprocess, 'Popen')
-    return voice.Dictation(tmp_path, 'pw-record', 'voxtype', 'model')
+    return voice.Dictation(tmp_path, 'pw-record', 'transcribe-cli', 'model')
 
 
 def test_typing_and_paste(session: voice.Dictation) -> None:
@@ -38,12 +39,18 @@ def hold_space(session: voice.Dictation) -> None:
     session.process.poll.return_value = None
 
 
+def write_audio(path: Path, samples: bytes) -> None:
+    with wave.open(str(path), 'wb') as wav:
+        wav.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+        wav.writeframes(samples)
+
+
 def test_release_and_transcribe(session: voice.Dictation) -> None:
     hold_space(session)
     recorder = session.process
     assert isinstance(recorder, MagicMock)
     recorder.wait.return_value = 1
-    session.wav.write_bytes(bytes(1024))
+    write_audio(session.wav, b'\x01\x00' * 512)
     assert not session.tick(1.8)
     assert session.recording
     assert not session.tick(2)
@@ -51,7 +58,10 @@ def test_release_and_transcribe(session: voice.Dictation) -> None:
     assert not session.recording
     assert isinstance(session.process, MagicMock)
     session.process.poll.return_value = session.process.returncode = 0
-    session.result.write_bytes(b'Loading audio file\nProcessing...\n\nhello\nworld!\n')
+    assert isinstance(voice.subprocess.Popen, MagicMock)
+    args = voice.subprocess.Popen.call_args.args[0]
+    assert args[args.index('-o') + 1] == str(session.result)
+    session.result.write_bytes(b'hello\nworld!\n')
     assert session.tick(3) == voice.PASTE + b'hello world!' + voice.END_PASTE
     assert session.process is None
     assert not session.wav.exists()
@@ -85,9 +95,9 @@ def test_no_audio(session: voice.Dictation) -> None:
 
 
 def test_no_terminal_controls_or_empty_pastes() -> None:
-    assert not voice.transcript(b'error\n')
-    assert not voice.transcript(b'header\n\n \n')
-    data = voice.transcript(b'header\n\ncat\x1b[201~\r\n\x03')
+    assert not voice.transcript(b'')
+    assert not voice.transcript(b' \n')
+    data = voice.transcript(b'cat\x1b[201~\r\n\x03')
     assert data == voice.PASTE + b'cat[201~' + voice.END_PASTE
 
 
@@ -100,3 +110,28 @@ def test_escape_while_still_holding(session: voice.Dictation) -> None:
     assert session.process is None
     session.tick(2.4)
     assert session.feed(b' ', 3.5) == b' '
+
+
+def test_failed_transcription_drops_partial_text(session: voice.Dictation) -> None:
+    hold_space(session)
+    write_audio(session.wav, b'\x01\x00' * 512)
+    assert not session.tick(2)
+    assert isinstance(session.process, MagicMock)
+    session.process.poll.return_value = session.process.returncode = 1
+    session.result.write_bytes(b'partial text')
+    assert not session.tick(3)
+    assert not session.result.exists()
+
+
+def test_muted_input(session: voice.Dictation) -> None:
+    hold_space(session)
+    write_audio(session.wav, bytes(64000))
+    assert not session.tick(2)
+    assert session.process is None
+    assert not session.wav.exists()
+
+
+def test_quiet_speech_after_silence(tmp_path: Path) -> None:
+    path = tmp_path / 'delayed.wav'
+    write_audio(path, bytes(64000) + b'\x01\x00')
+    assert voice.has_audio(path)
