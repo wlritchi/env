@@ -429,8 +429,43 @@ binds {
     Mod+Shift+U         { move-workspace-down; }
     Mod+Shift+I         { move-workspace-up; }
 
-    // Override niri's built-in Mod+drag so it can't rearrange windows.
-    Mod+MouseLeft { spawn "true"; }
+    // Built-in window dragging accepts extra modifiers, but binds match exactly.
+    // Cover every combination with Mod (Super), including Mod5 (Level3) and Mod3 (Level5).
+    Mod+MouseLeft                          { spawn "true"; }
+    Mod+Ctrl+MouseLeft                     { spawn "true"; }
+    Mod+Shift+MouseLeft                    { spawn "true"; }
+    Mod+Ctrl+Shift+MouseLeft               { spawn "true"; }
+    Mod+Alt+MouseLeft                      { spawn "true"; }
+    Mod+Ctrl+Alt+MouseLeft                 { spawn "true"; }
+    Mod+Shift+Alt+MouseLeft                { spawn "true"; }
+    Mod+Ctrl+Shift+Alt+MouseLeft           { spawn "true"; }
+
+    Mod+Mod5+MouseLeft                     { spawn "true"; }
+    Mod+Ctrl+Mod5+MouseLeft                { spawn "true"; }
+    Mod+Shift+Mod5+MouseLeft               { spawn "true"; }
+    Mod+Ctrl+Shift+Mod5+MouseLeft          { spawn "true"; }
+    Mod+Alt+Mod5+MouseLeft                 { spawn "true"; }
+    Mod+Ctrl+Alt+Mod5+MouseLeft            { spawn "true"; }
+    Mod+Shift+Alt+Mod5+MouseLeft           { spawn "true"; }
+    Mod+Ctrl+Shift+Alt+Mod5+MouseLeft      { spawn "true"; }
+
+    Mod+Mod3+MouseLeft                     { spawn "true"; }
+    Mod+Ctrl+Mod3+MouseLeft                { spawn "true"; }
+    Mod+Shift+Mod3+MouseLeft               { spawn "true"; }
+    Mod+Ctrl+Shift+Mod3+MouseLeft          { spawn "true"; }
+    Mod+Alt+Mod3+MouseLeft                 { spawn "true"; }
+    Mod+Ctrl+Alt+Mod3+MouseLeft            { spawn "true"; }
+    Mod+Shift+Alt+Mod3+MouseLeft           { spawn "true"; }
+    Mod+Ctrl+Shift+Alt+Mod3+MouseLeft      { spawn "true"; }
+
+    Mod+Mod5+Mod3+MouseLeft                { spawn "true"; }
+    Mod+Ctrl+Mod5+Mod3+MouseLeft           { spawn "true"; }
+    Mod+Shift+Mod5+Mod3+MouseLeft          { spawn "true"; }
+    Mod+Ctrl+Shift+Mod5+Mod3+MouseLeft     { spawn "true"; }
+    Mod+Alt+Mod5+Mod3+MouseLeft            { spawn "true"; }
+    Mod+Ctrl+Alt+Mod5+Mod3+MouseLeft       { spawn "true"; }
+    Mod+Shift+Alt+Mod5+Mod3+MouseLeft      { spawn "true"; }
+    Mod+Ctrl+Shift+Alt+Mod5+Mod3+MouseLeft { spawn "true"; }
 
     // You can bind mouse wheel scroll ticks using the following syntax.
     // These binds will change direction based on the natural-scroll setting.
