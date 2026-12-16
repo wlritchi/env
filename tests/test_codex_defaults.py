@@ -18,6 +18,28 @@ def test_create_private_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     path = tmp_path / '.codex/config.toml'
     assert path.read_text() == REVIEWER
     assert S_IMODE(path.stat().st_mode) == 0o600
+    assert (tmp_path / '.codex/rules/wlrenv.rules').read_bytes() == (
+        ROOT / 'config/codex/wlrenv.rules'
+    ).read_bytes()
+
+
+def test_sync_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('WLR_ENV_PATH', str(ROOT))
+    monkeypatch.setenv('CODEX_HOME', str(tmp_path))
+    rules = tmp_path / 'rules'
+    rules.mkdir()
+    local = rules / 'default.rules'
+    local.write_text('# local approvals\n')
+    managed = rules / 'wlrenv.rules'
+    source = ROOT / 'config/codex/wlrenv.rules'
+    managed.symlink_to(source)
+    codex_defaults.main()
+    assert not managed.is_symlink()
+    assert managed.read_bytes() == source.read_bytes()
+    first = managed.stat()
+    codex_defaults.main()
+    assert managed.stat().st_ino == first.st_ino
+    assert local.read_text() == '# local approvals\n'
 
 
 def test_insert_before_tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,4 +1,4 @@
-"""Manage top-level Codex settings without syncing machine-local trust state."""
+"""Manage Codex settings and command rules without syncing local trust state."""
 
 import os
 import sys
@@ -38,9 +38,17 @@ def main() -> None:
     root = os.environ.get('WLR_ENV_PATH')
     if not root:
         sys.exit('wlr-codex-defaults: WLR_ENV_PATH is not set')
+    source = Path(root) / 'config/codex'
     home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
     path = home / 'config.toml'
     try:
-        apply_defaults(Path(root) / 'config/codex/defaults.toml', path.resolve())
+        apply_defaults(source / 'defaults.toml', path.resolve())
+
+        # Codex skips symlinked rules at startup and writes its own default.rules.
+        path = home / 'rules/wlrenv.rules'
+        rules = (source / 'wlrenv.rules').read_bytes()
+        original = read_config(path)
+        if path.is_symlink() or original != rules:
+            replace_config(path, original, rules, 'wlr-codex-defaults')
     except (OSError, ValueError, RuntimeError, TOMLKitError) as exc:
         sys.exit(f'wlr-codex-defaults: cannot update {path}: {exc}')

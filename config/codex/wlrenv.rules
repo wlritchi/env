@@ -1,0 +1,2 @@
+# Managed by wlr-codex-defaults. Keep local approvals in default.rules.
+prefix_rule(pattern=["hyperspace"], decision="allow")
