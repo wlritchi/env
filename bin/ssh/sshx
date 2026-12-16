@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # ssh wrapper to apply several fixes:
-# - if running inside tmux, set WLR_TMUX=n on the remote to avoid tmux-in-tmux
+# - if running inside tmux, or if WLR_TMUX=n is set (an earlier hop was inside tmux), set
+#   WLR_TMUX=n on the remote to avoid tmux-in-tmux
 # - forward the ssh-agent whose keys need a confirmation on this machine, and send the SSH
 #   identity order of the machine that the user is at, so that ssh and git on the remote ask for
 #   the same YubiKey first (see docs/specs/2026-11-29-ssh-identity-order-design.md); do not
@@ -81,8 +82,9 @@ if [ $# -gt 0 ]; then
     command_given=y
 fi
 
+# WLR_TMUX=n without TMUX means an earlier hop is in tmux; pass it on.
 apply_tmux_fix=
-if [ -n "${TMUX:-}" ] && [ -z "$remote_exec" ]; then
+if { [ -n "${TMUX:-}" ] || [ "${WLR_TMUX:-}" = n ]; } && [ -z "$remote_exec" ]; then
     apply_tmux_fix=y
 fi
 

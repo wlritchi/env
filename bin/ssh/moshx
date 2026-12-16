@@ -1,10 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
-# wrapper for mosh to explicitly deactivate my usual tmux-ification if already running in tmux
+# wrapper for mosh to explicitly deactivate my usual tmux-ification if already running in tmux,
+# or if WLR_TMUX=n is set (an earlier hop was inside tmux)
 
-if [ -z "${TMUX:-}" ]; then
-    # we're not running in tmux, nothing to de-weird
+if [ -z "${TMUX:-}" ] && [ "${WLR_TMUX:-}" != n ]; then
+    # neither this shell nor an earlier hop uses tmux, so pass the arguments through unchanged
     exec mosh "$@"
 fi
 
