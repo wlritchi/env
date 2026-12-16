@@ -20,6 +20,8 @@ PASTE = b'\x1b[200~'
 END_PASTE = b'\x1b[201~'
 # tmux reports repeated spaces without a key-up. Allow for niri's 600 ms
 # initial repeat delay plus scheduling jitter, then use the shorter repeat gap.
+IDLE = 1.0
+TYPING_DELAY = 0.15
 FIRST_REPEAT = 0.75
 RELEASE = 0.22
 LIMIT = 120
@@ -65,24 +67,60 @@ def transcript(output: bytes) -> bytes:
     return PASTE + text.encode() + END_PASTE if text else b''
 
 
+class Capture:
+    """Give PipeWire a seekable in-memory WAV that a consumer can inherit."""
+
+    def __init__(self, recorder: str) -> None:
+        self.fd = os.memfd_create('codex-voice')
+        self.wav = Path(f'/proc/self/fd/{self.fd}')
+        try:
+            self.process = subprocess.Popen(  # noqa: S603
+                [
+                    recorder,
+                    '--rate',
+                    '16000',
+                    '--channels',
+                    '1',
+                    '--format',
+                    's16',
+                    '--sample-count',
+                    str(16000 * LIMIT),
+                    '--container',
+                    'wav',
+                    str(self.wav),
+                ],
+                pass_fds=(self.fd,),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+    def finish(self) -> None:
+        # pw-record exits 1 on SIGINT even after finalizing a valid WAV.
+        self.process.send_signal(signal.SIGINT)
+        self.process.wait(timeout=1)
+
+    def close(self) -> None:
+        try:
+            if self.process.poll() is None:
+                self.process.kill()
+                self.process.wait()
+        finally:
+            os.close(self.fd)
+
+
 class Dictation:
     def __init__(
         self, directory: Path, recorder: str, transcriber: str, model: str
     ) -> None:
-        self.wav = directory / 'voice.wav'
+        self.recorder = recorder
+        self.capture: Capture | None = None
+        self.capture_at: float | None = None
+        self.last_input = -IDLE
         self.result = directory / 'result'
-        self.record = [
-            recorder,
-            '--rate',
-            '16000',
-            '--channels',
-            '1',
-            '--format',
-            's16',
-            '--sample-count',
-            str(16000 * LIMIT),
-            str(self.wav),
-        ]
         self.transcribe = [
             transcriber,
             '-q',
@@ -92,9 +130,8 @@ class Dictation:
             'en',
             '-o',
             str(self.result),
-            str(self.wav),
         ]
-        self.process: subprocess.Popen[bytes] | None = None
+        self.transcribing: subprocess.Popen[bytes] | None = None
         self.recording = False
         self.deadline = 0.0
         self.pending = 0
@@ -103,89 +140,109 @@ class Dictation:
         self.tail = b''
         self.ignore_repeats = False
 
+    def discard_capture(self) -> None:
+        self.capture_at = None
+        if self.capture:
+            self.capture.close()
+            self.capture = None
+
     def cancel(self) -> None:
-        if self.process:
-            self.process.kill()
-            self.process.wait()
-            self.process = None
+        self.discard_capture()
+        if self.transcribing:
+            self.transcribing.kill()
+            self.transcribing.wait()
+            self.transcribing = None
         self.recording = False
-        self.wav.unlink(missing_ok=True)
         self.result.unlink(missing_ok=True)
 
-    def start(self, now: float) -> None:
-        self.process = subprocess.Popen(  # noqa: S603
-            self.record,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    def maybe_capture(self, now: float) -> None:
+        if self.capture_at is not None and now >= self.capture_at:
+            self.capture_at = None
+            # A tap must still type normally if the recorder is unavailable.
+            # Retry and report startup failures only on a confirmed hold.
+            with suppress(OSError):
+                self.capture = Capture(self.recorder)
+
+    def confirm(self, now: float) -> None:
+        self.capture_at = None
+        if not self.capture:
+            self.capture = Capture(self.recorder)
         self.recording = True
         self.deadline = now + LIMIT
         status('Recording · release Space to transcribe · Esc cancels')
 
     def stop(self, now: float) -> None:
-        assert self.process
-        self.process.send_signal(signal.SIGINT)
-        # pw-record exits 1 on SIGINT even after finalizing a valid WAV.
-        self.process.wait(timeout=1)
-        if not has_audio(self.wav):
+        assert self.capture
+        self.capture.finish()
+        if not has_audio(self.capture.wav):
             self.cancel()
             status('No audio recorded. Check the PipeWire input.')
             return
         # Only -o contains plain text. stdout also includes CLI diagnostics.
-        self.process = subprocess.Popen(  # noqa: S603
-            self.transcribe,
+        self.transcribing = subprocess.Popen(  # noqa: S603
+            [*self.transcribe, str(self.capture.wav)],
+            pass_fds=(self.capture.fd,),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        self.discard_capture()
         self.recording = False
         self.deadline = now + 60
         status('Transcribing · Esc cancels')
 
     def tick(self, now: float) -> bytes:
-        if self.process:
-            if now >= self.deadline:
-                self.ignore_repeats = self.recording
+        if (self.recording or self.transcribing) and now >= self.deadline:
+            self.ignore_repeats = self.recording
+            self.cancel()
+            status('Dictation timed out')
+        elif self.recording:
+            assert self.capture
+            if self.capture.process.poll() is not None:
                 self.cancel()
-                status('Dictation timed out')
-            elif self.recording:
-                if self.process.poll() is not None:
-                    self.cancel()
-                    self.ignore_repeats = True
-                    status('Recorder stopped. Check the PipeWire input.')
-                elif now - self.last_space >= RELEASE:
-                    self.stop(now)
-            elif self.process.poll() is not None:
-                data = (
-                    b''
-                    if self.process.returncode
-                    else transcript(self.result.read_bytes())
-                )
-                self.cancel()
-                status('Draft inserted' if data else 'No transcript from Cohere Nano')
-                return data
+                self.ignore_repeats = True
+                status('Recorder stopped. Check the PipeWire input.')
+            elif now - self.last_space >= RELEASE:
+                self.stop(now)
+        elif self.transcribing and self.transcribing.poll() is not None:
+            data = (
+                b''
+                if self.transcribing.returncode
+                else transcript(self.result.read_bytes())
+            )
+            self.cancel()
+            status('Draft inserted' if data else 'No transcript from Cohere Nano')
+            return data
         if now - self.last_space >= RELEASE:
             self.ignore_repeats = False
-        return self.expire_spaces(now)
+        spaces = self.expire_spaces(now)
+        self.maybe_capture(now)
+        return spaces
 
     def expire_spaces(self, now: float) -> bytes:
         gap = now - self.last_space
         if gap >= FIRST_REPEAT:
             return self.flush()
         if self.pending > 1 and gap >= RELEASE:
-            # Separate taps. The newest press could still become a hold.
+            # The newest press could still become a hold. Don't carry audio
+            # from an earlier, separate tap into that dictation.
+            self.discard_capture()
+            self.capture_at = now
             taps = self.pending - 1
             self.pending = 1
             return b' ' * taps
         return b''
 
     def flush(self) -> bytes:
+        if self.pending:
+            self.discard_capture()
         spaces = b' ' * self.pending
         self.pending = 0
         return spaces
 
     def feed(self, data: bytes, now: float) -> bytes:
+        idle = now - self.last_input >= IDLE
+        self.last_input = now
         # Track bracketed paste even if a marker straddles two reads.
         combined = self.tail + data
         self.tail = combined[-(len(PASTE) - 1) :]
@@ -196,21 +253,24 @@ class Dictation:
             if self.recording or self.ignore_repeats:
                 self.last_space = now
                 return b''
-            if not self.process and (self.pending or len(data) == 1):
+            if not self.transcribing and (self.pending or len(data) == 1):
                 # Buffer the trigger itself. A following non-space flushes it
                 # immediately, before that key, without any synthetic Backspace.
                 taps = self.expire_spaces(now)
+                if not self.pending:
+                    self.capture_at = now if idle else now + TYPING_DELAY
+                    self.maybe_capture(now)
                 self.last_space = now
                 self.pending += len(data)
                 if self.pending >= 4:  # initial press plus three repeats
                     self.pending = 0
-                    self.start(now)
+                    self.confirm(now)
                 return taps
 
         if self.recording:
             # Esc while Space is still down must not start a second recording.
             self.ignore_repeats = True
-        if self.process:
+        if self.recording or self.transcribing:
             # Never insert a late transcript after the user moves to a menu,
             # another conversation, or the external editor.
             self.cancel()
@@ -234,9 +294,13 @@ def relay(master: int, voice: Dictation) -> None:
     tail = b''
     os.set_blocking(master, False)
     while True:
-        timeout = (
-            0.04 if voice.process or voice.pending or voice.ignore_repeats else None
-        )
+        timeout = None
+        if voice.capture_at is not None:
+            timeout = max(0.0, voice.capture_at - time.monotonic())
+        elif (
+            voice.capture or voice.transcribing or voice.pending or voice.ignore_repeats
+        ):
+            timeout = 0.04
         inputs = [master] if len(outgoing) > 65536 else [master, 0]
         ready, writable, _ = select.select(
             inputs, [master] if outgoing else [], [], timeout
