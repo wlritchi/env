@@ -1,0 +1,102 @@
+import signal
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from pytest_mock import MockerFixture
+
+from wlrenv import codex_voice as voice
+
+
+@pytest.fixture
+def session(tmp_path: Path, mocker: MockerFixture) -> voice.Dictation:
+    mocker.patch.object(voice, 'status')
+    mocker.patch.object(voice.subprocess, 'Popen')
+    return voice.Dictation(tmp_path, 'pw-record', 'voxtype', 'model')
+
+
+def test_typing_and_paste(session: voice.Dictation) -> None:
+    assert session.feed(b' ', 1) == b' '
+    assert session.feed(b' ', 1.1) == b''
+    assert session.feed(b'a', 1.2) == b' a'
+    assert session.feed(b' ', 2) == b' '
+    assert session.feed(b' ', 2.3) == b''
+    assert session.tick(2.6) == b' '
+    for chunk in [voice.PASTE[:4], voice.PASTE[4:], *([b' '] * 10), voice.END_PASTE]:
+        assert session.feed(chunk, 3) == chunk
+    assert not session.pasting
+    assert session.process is None
+
+
+def hold_space(session: voice.Dictation) -> None:
+    assert session.feed(b' ', 1) == b' '
+    for now in (1.5, 1.54, 1.58, 1.62):
+        assert session.feed(b' ', now) == b''
+    assert session.recording
+    assert session.feed(b'    ', 1.7) == b''
+    assert isinstance(session.process, MagicMock)
+    session.process.poll.return_value = None
+
+
+def test_release_and_transcribe(session: voice.Dictation) -> None:
+    hold_space(session)
+    recorder = session.process
+    assert isinstance(recorder, MagicMock)
+    recorder.wait.return_value = 1
+    session.wav.write_bytes(bytes(1024))
+    assert not session.tick(1.8)
+    assert session.recording
+    assert not session.tick(2)
+    recorder.send_signal.assert_called_once_with(signal.SIGINT)
+    assert not session.recording
+    assert isinstance(session.process, MagicMock)
+    session.process.poll.return_value = session.process.returncode = 0
+    session.result.write_bytes(b'Loading audio file\nProcessing...\n\nhello\nworld!\n')
+    assert session.tick(3) == voice.PASTE + b'hello world!' + voice.END_PASTE
+    assert session.process is None
+    assert not session.wav.exists()
+    assert not session.result.exists()
+
+
+@pytest.mark.parametrize('key', [b'\x1b', b'\r', b'\n', b'x', b'\x03'])
+def test_cancel(session: voice.Dictation, key: bytes) -> None:
+    hold_space(session)
+    assert session.feed(key, 1.8) == (key if key in (b'x', b'\x03') else b'')
+    assert session.process is None
+    assert not session.tick(3)
+
+
+def test_recording_limit(session: voice.Dictation) -> None:
+    hold_space(session)
+    now = voice.LIMIT + 2
+    assert not session.feed(b' ', now)
+    assert not session.tick(now)
+    assert not session.feed(b' ', now + 0.05)
+    assert session.process is None
+    assert not session.tick(now + 0.5)
+    assert session.feed(b' ', now + 2) == b' '
+
+
+def test_no_audio(session: voice.Dictation) -> None:
+    hold_space(session)
+    session.wav.write_bytes(bytes(44))
+    assert not session.tick(2)
+    assert session.process is None
+
+
+def test_no_terminal_controls_or_empty_pastes() -> None:
+    assert not voice.transcript(b'error\n')
+    assert not voice.transcript(b'header\n\n \n')
+    data = voice.transcript(b'header\n\ncat\x1b[201~\r\n\x03')
+    assert data == voice.PASTE + b'cat[201~' + voice.END_PASTE
+
+
+def test_escape_while_still_holding(session: voice.Dictation) -> None:
+    hold_space(session)
+    assert not session.feed(b'\x1b', 1.8)
+    for now in (1.85, 1.9, 1.95, 2.0):
+        assert not session.feed(b' ', now)
+        session.tick(now)
+    assert session.process is None
+    session.tick(2.4)
+    assert session.feed(b' ', 3.5) == b' '
