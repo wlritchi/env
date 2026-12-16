@@ -16,23 +16,58 @@ def session(tmp_path: Path, mocker: MockerFixture) -> voice.Dictation:
     return voice.Dictation(tmp_path, 'pw-record', 'transcribe-cli', 'model')
 
 
-def test_typing_and_paste(session: voice.Dictation) -> None:
-    assert session.feed(b' ', 1) == b' '
-    assert session.feed(b' ', 1.1) == b''
-    assert session.feed(b'a', 1.2) == b' a'
-    assert session.feed(b' ', 2) == b' '
-    assert session.feed(b' ', 2.3) == b''
+@pytest.mark.parametrize('key', [b'a', b'word', b'\r', b'\x7f', b'\x1b[D'])
+def test_next_key_flushes_space_immediately(
+    session: voice.Dictation, key: bytes
+) -> None:
+    assert session.feed(b' ', 1) == b''
+    assert session.feed(key, 1.05) == b' ' + key
+    assert not session.tick(2)
+
+
+def test_lone_tap(session: voice.Dictation) -> None:
+    assert not session.feed(b' ', 1)
+    assert not session.tick(1.6)
+    assert session.tick(1 + voice.FIRST_REPEAT) == b' '
+    assert not session.tick(2)
+
+
+def test_multiple_taps(session: voice.Dictation) -> None:
+    assert not session.feed(b' ', 1)
+    assert not session.feed(b' ', 1.1)
+    assert session.feed(b'a', 1.2) == b'  a'
+    assert not session.feed(b' ', 2)
+    assert not session.feed(b' ', 2.3)
     assert session.tick(2.6) == b' '
-    for chunk in [voice.PASTE[:4], voice.PASTE[4:], *([b' '] * 10), voice.END_PASTE]:
-        assert session.feed(chunk, 3) == chunk
+    assert session.tick(3.1) == b' '
+
+
+def test_pasted_spaces_are_literal(session: voice.Dictation) -> None:
+    assert not session.feed(b' ', 1)
+    assert session.feed(voice.PASTE[:4], 1.1) == b' ' + voice.PASTE[:4]
+    for chunk in [voice.PASTE[4:], *([b' '] * 10), voice.END_PASTE]:
+        assert session.feed(chunk, 1.2) == chunk
     assert not session.pasting
     assert session.process is None
 
 
+def test_tap_then_hold_with_batched_repeats(session: voice.Dictation) -> None:
+    assert not session.feed(b' ', 1)
+    assert not session.feed(b' ', 1.1)
+    assert session.tick(1.4) == b' '
+    assert not session.feed(b'   ', 1.7)
+    assert session.recording
+    assert not session.feed(b'\x1b', 1.8)
+    assert not session.tick(3)
+
+
 def hold_space(session: voice.Dictation) -> None:
-    assert session.feed(b' ', 1) == b' '
-    for now in (1.5, 1.54, 1.58, 1.62):
-        assert session.feed(b' ', now) == b''
+    assert not session.feed(b' ', 1)
+    # The relay calls tick even while waiting for the first repeat.
+    for now in (1.1, 1.3, 1.5, 1.59):
+        assert not session.tick(now)
+    for now in (1.60, 1.63, 1.66):
+        assert not session.feed(b' ', now)
     assert session.recording
     assert session.feed(b'    ', 1.7) == b''
     assert isinstance(session.process, MagicMock)
@@ -84,7 +119,8 @@ def test_recording_limit(session: voice.Dictation) -> None:
     assert not session.feed(b' ', now + 0.05)
     assert session.process is None
     assert not session.tick(now + 0.5)
-    assert session.feed(b' ', now + 2) == b' '
+    assert not session.feed(b' ', now + 2)
+    assert session.tick(now + 3) == b' '
 
 
 def test_no_audio(session: voice.Dictation) -> None:
@@ -109,7 +145,8 @@ def test_escape_while_still_holding(session: voice.Dictation) -> None:
         session.tick(now)
     assert session.process is None
     session.tick(2.4)
-    assert session.feed(b' ', 3.5) == b' '
+    assert not session.feed(b' ', 3.5)
+    assert session.feed(b'x', 3.6) == b' x'
 
 
 def test_failed_transcription_drops_partial_text(session: voice.Dictation) -> None:

@@ -18,7 +18,10 @@ from types import FrameType
 
 PASTE = b'\x1b[200~'
 END_PASTE = b'\x1b[201~'
-RELEASE = 0.22  # terminals normally report key repeats but no key-up
+# tmux reports repeated spaces without a key-up. Allow for niri's 600 ms
+# initial repeat delay plus scheduling jitter, then use the shorter repeat gap.
+FIRST_REPEAT = 0.75
+RELEASE = 0.22
 LIMIT = 120
 
 
@@ -95,7 +98,7 @@ class Dictation:
         self.recording = False
         self.deadline = 0.0
         self.pending = 0
-        self.last_space = -1.0
+        self.last_space = 0.0
         self.pasting = False
         self.tail = b''
         self.ignore_repeats = False
@@ -164,7 +167,17 @@ class Dictation:
                 return data
         if now - self.last_space >= RELEASE:
             self.ignore_repeats = False
+        return self.expire_spaces(now)
+
+    def expire_spaces(self, now: float) -> bytes:
+        gap = now - self.last_space
+        if gap >= FIRST_REPEAT:
             return self.flush()
+        if self.pending > 1 and gap >= RELEASE:
+            # Separate taps. The newest press could still become a hold.
+            taps = self.pending - 1
+            self.pending = 1
+            return b' ' * taps
         return b''
 
     def flush(self) -> bytes:
@@ -179,32 +192,24 @@ class Dictation:
         if PASTE in combined or END_PASTE in combined:
             self.pasting = combined.rfind(PASTE) > combined.rfind(END_PASTE)
 
-        if (
-            not self.pasting
-            and data
-            and not data.strip(b' ')
-            and (len(data) == 1 or self.recording or self.ignore_repeats)
-        ):
-            gap = now - self.last_space
-            self.last_space = now
+        if not self.pasting and data and not data.strip(b' '):
             if self.recording or self.ignore_repeats:
+                self.last_space = now
                 return b''
-            # Forward the initial space immediately as a word separator. Only
-            # buffer a rapid run of repeats, so normal typing has no delay.
-            # The initial repeat delay is much longer than subsequent gaps.
-            if not self.process and gap < (RELEASE if self.pending else 1.0):
-                self.pending += 1
-                if self.pending == 3:
+            if not self.process and (self.pending or len(data) == 1):
+                # Buffer the trigger itself. A following non-space flushes it
+                # immediately, before that key, without any synthetic Backspace.
+                taps = self.expire_spaces(now)
+                self.last_space = now
+                self.pending += len(data)
+                if self.pending >= 4:  # initial press plus three repeats
                     self.pending = 0
                     self.start(now)
-                return b''
-            return self.flush() + data
+                return taps
 
         if self.recording:
             # Esc while Space is still down must not start a second recording.
             self.ignore_repeats = True
-        elif not self.ignore_repeats:
-            self.last_space = -1.0
         if self.process:
             # Never insert a late transcript after the user moves to a menu,
             # another conversation, or the external editor.
