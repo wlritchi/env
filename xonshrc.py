@@ -229,6 +229,11 @@ def _setup() -> None:
         if which('moshx'):
             XSH.aliases['mosh'] = 'moshx'
 
+        if which('wlr-codex-voice') and which('codex'):
+            XSH.aliases['codex'] = 'codex-voice-shim codex'
+            if which('hyperspace'):
+                XSH.aliases['hyperspace'] = 'codex-voice-shim hyperspace'
+
         # A bare `claude` starts a Hyperspace background session in the current
         # directory, with the launcher's Claude Code options, and attaches to
         # it. With arguments (`-p`, `--resume`, `mcp`, ...), it runs claude.

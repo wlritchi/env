@@ -503,6 +503,11 @@ command -v yay-shim >/dev/null 2>&1 && alias yay='yay-shim'
 
 command -v k9sx > /dev/null 2>&1 && alias k9s='k9sx'
 
+if [[ -x $(type -P wlr-codex-voice) && -x $(type -P codex) ]]; then
+    alias codex='codex-voice-shim codex'
+    type -P hyperspace >/dev/null && alias hyperspace='codex-voice-shim hyperspace'
+fi
+
 # secwrap: wrap commands with secrets from pass/passage
 # Wrap every config/env/* entry unconditionally so aliases work for binaries
 # that appear after shell start (e.g. fnm-managed pnpm, npm i -g foo).

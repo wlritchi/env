@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Shell aliases for codex and hyperspace. Requires the Linux wlr-codex-voice package.
+set -euo pipefail
+
+# Avoid opening the far end's microphone over SSH. An explicit PipeWire
+# remote can supply audio even when there is no default local server.
+runtime_dir=${PIPEWIRE_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-}}
+if [[ -z ${PIPEWIRE_REMOTE:-} && ( -n ${SSH_CONNECTION:-} || ! -S $runtime_dir/pipewire-0 ) ]]; then
+    exec "$@"
+fi
+
+# Recheck PATH at invocation: fnm or mise can change it after shell startup.
+# Hyperspace uses its configured binary to decide whether to offer Codex.
+if [[ -x $(type -P codex) && -x $(type -P wlr-codex-voice) ]]; then
+    if [[ $1 == codex ]]; then
+        shift
+        exec wlr-codex-voice "$@"
+    elif [[ $1 == hyperspace && ${2:-} == attach && -z ${HYPERSPACE_CODEX_BIN:-} ]]; then
+        export HYPERSPACE_CODEX_BIN=wlr-codex-voice
+    fi
+fi
+exec "$@"

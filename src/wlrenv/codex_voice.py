@@ -376,6 +376,9 @@ def terminate(signum: int, _frame: FrameType | None) -> None:
 
 def main() -> int:
     recorder, transcriber, model, *args = sys.argv[1:]
+    # Keep the attach override out of the daemon and any nested sessions.
+    if os.environ.get('HYPERSPACE_CODEX_BIN') == 'wlr-codex-voice':
+        del os.environ['HYPERSPACE_CODEX_BIN']
     codex = shutil.which('codex')
     if not codex:
         sys.exit('wlr-codex-voice requires codex on PATH')
