@@ -1,5 +1,10 @@
+import os
+import select
 import signal
+import subprocess
 import sys
+import termios
+import time
 import wave
 from collections.abc import Iterator
 from pathlib import Path
@@ -286,3 +291,67 @@ def test_voice_cursor(
     assert capsysbinary.readouterr().out == b'\x1b]112\x1b\\'
     assert isinstance(voice.notify_error, MagicMock)
     voice.notify_error.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux voice wrapper')
+def test_ctrl_z_suspends_wrapper_and_fg_resumes_codex(tmp_path: Path) -> None:
+    # Like Codex, leave raw mode and suspend the entire foreground group.
+    codex = tmp_path / 'codex'
+    codex.write_text(
+        f'#!{sys.executable}\n'
+        'import os, signal, termios, tty\n'
+        'assert os.tcgetpgrp(0) == os.getpgrp()\n'
+        'saved = tty.setraw(0)\n'
+        'os.write(1, b"ready")\n'
+        'assert os.read(0, 1) == b"\\x1a"\n'
+        'termios.tcsetattr(0, termios.TCSADRAIN, saved)\n'
+        'os.write(1, b"left")\n'
+        'os.kill(0, signal.SIGTSTP)\n'
+        'tty.setraw(0)\n'
+        'os.write(1, b"resumed")\n'
+        'assert os.read(0, 1) == b"x"\n'
+        'raise SystemExit(7)\n'
+    )
+    codex.chmod(0o755)
+    master, slave = os.openpty()
+    original = termios.tcgetattr(slave)
+    proc = subprocess.Popen(  # noqa: S603
+        [sys.executable, voice.__file__, 'recorder', 'transcribe', 'model'],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env={'PATH': str(tmp_path), 'XDG_RUNTIME_DIR': str(tmp_path)},
+        process_group=0,
+    )
+
+    def read_until(marker: bytes) -> None:
+        output = b''
+        while marker not in output:
+            assert select.select([master], [], [], 5)[0], output
+            output += os.read(master, 4096)
+
+    try:
+        read_until(b'ready')
+        os.write(master, b'\x1a')
+        read_until(b'left')
+        deadline = time.monotonic() + 5
+        while True:
+            pid, status = os.waitpid(proc.pid, os.WUNTRACED | os.WNOHANG)
+            if pid:
+                break
+            assert time.monotonic() < deadline, 'wrapper did not suspend'
+            time.sleep(0.01)
+        assert os.WIFSTOPPED(status)
+        assert os.WSTOPSIG(status) == signal.SIGTSTP
+        assert termios.tcgetattr(slave) == original
+        proc.send_signal(signal.SIGCONT)
+        read_until(b'resumed')
+        os.write(master, b'x')
+        assert proc.wait(timeout=5) == 7
+        assert termios.tcgetattr(slave) == original
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        os.close(slave)
+        os.close(master)

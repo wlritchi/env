@@ -5,6 +5,7 @@ import os
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -308,7 +309,30 @@ class VoiceCursor:
         sys.stdout.buffer.flush()
 
 
-def relay(master: int, voice: Dictation, cursor: VoiceCursor) -> None:
+def run_job(codex: str, args: list[str], control: socket.socket) -> int:
+    # forkpty's session leader has an orphaned process group. Linux discards
+    # SIGTSTP there, so give Codex its own foreground job, as a shell would.
+    pid = os.fork()
+    if not pid:
+        os.setpgrp()
+        previous = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+        os.tcsetpgrp(0, os.getpgrp())
+        signal.signal(signal.SIGTTOU, previous)
+        os.execv(codex, [codex, *args])  # noqa: S606
+
+    while True:
+        _, status = os.waitpid(pid, os.WUNTRACED)
+        if not os.WIFSTOPPED(status):
+            return os.waitstatus_to_exitcode(status)
+        control.sendall(b'S')
+        if not control.recv(1):
+            return 1
+        os.killpg(pid, signal.SIGCONT)
+
+
+def relay(master: int, control: int, voice: Dictation, cursor: VoiceCursor) -> bool:
+    """Return True when the foreground job stops, False when the relay ends."""
+
     def resize(*_: object) -> None:
         termios.tcsetwinsize(master, termios.tcgetwinsize(0))
 
@@ -320,6 +344,7 @@ def relay(master: int, voice: Dictation, cursor: VoiceCursor) -> None:
     # ordinary CLI commands and prompts outside the TUI alone.
     accepting_paste = False
     tail = b''
+    sources = [master, control]
     os.set_blocking(master, False)
     while True:
         timeout = None
@@ -329,7 +354,7 @@ def relay(master: int, voice: Dictation, cursor: VoiceCursor) -> None:
             voice.capture or voice.transcribing or voice.pending or voice.ignore_repeats
         ):
             timeout = POLL_INTERVAL
-        inputs = [master] if len(outgoing) > 65536 else [master, 0]
+        inputs = sources if len(outgoing) > 65536 else [*sources, 0]
         ready, writable, _ = select.select(
             inputs, [master] if outgoing else [], [], timeout
         )
@@ -338,10 +363,10 @@ def relay(master: int, voice: Dictation, cursor: VoiceCursor) -> None:
                 output = os.read(master, 65536)
             except OSError as error:
                 if error.errno == errno.EIO:  # Linux closes the slave this way
-                    return
+                    return False
                 raise
             if not output:
-                return
+                return False
             combined = tail + output
             tail = combined[-7:]
             enable = combined.rfind(b'\x1b[?2004h')
@@ -353,12 +378,19 @@ def relay(master: int, voice: Dictation, cursor: VoiceCursor) -> None:
                     outgoing.extend(voice.flush())
             sys.stdout.buffer.write(output)
             sys.stdout.buffer.flush()
+        elif control in ready:
+            # Drain the TUI's terminal reset before handing back the terminal.
+            if os.read(control, 1):
+                return True
+            # Wait for PTY EOF. Closing the master now could send SIGHUP
+            # to the session leader before it exits with the job's status.
+            sources.remove(control)
         now = time.monotonic()
         try:
             if 0 in ready:
                 data = os.read(0, 65536)
                 if not data:
-                    return
+                    return False
                 outgoing.extend(voice.feed(data, now) if accepting_paste else data)
             outgoing.extend(voice.tick(now))
         except (OSError, subprocess.TimeoutExpired) as error:
@@ -368,6 +400,20 @@ def relay(master: int, voice: Dictation, cursor: VoiceCursor) -> None:
         if writable:
             with suppress(BlockingIOError):
                 del outgoing[: os.write(master, outgoing)]
+
+
+def run_relay(
+    master: int, control: int, recorder: str, transcriber: str, model: str
+) -> bool:
+    with tempfile.TemporaryDirectory(dir=os.getenv('XDG_RUNTIME_DIR')) as directory:
+        voice = Dictation(Path(directory), recorder, transcriber, model)
+        cursor = VoiceCursor()
+        try:
+            return relay(master, control, voice, cursor)
+        finally:
+            with suppress(OSError):  # the terminal may have disconnected
+                cursor.set_color(None)
+            voice.cancel()
 
 
 def terminate(signum: int, _frame: FrameType | None) -> None:
@@ -384,26 +430,29 @@ def main() -> int:
         sys.exit('wlr-codex-voice requires codex on PATH')
     if not (os.isatty(0) and os.isatty(1)):
         os.execv(codex, [codex, *args])  # noqa: S606
+    control, job = socket.socketpair()
     pid, master = os.forkpty()
     if not pid:
-        os.execv(codex, [codex, *args])  # noqa: S606
+        control.close()
+        with job:
+            return run_job(codex, args, job)
+    job.close()
 
     signal.signal(signal.SIGHUP, terminate)
     signal.signal(signal.SIGTERM, terminate)
     original = tty.setraw(0)
     try:
-        with tempfile.TemporaryDirectory(dir=os.getenv('XDG_RUNTIME_DIR')) as directory:
-            voice = Dictation(Path(directory), recorder, transcriber, model)
-            cursor = VoiceCursor()
-            try:
-                relay(master, voice, cursor)
-            finally:
-                with suppress(OSError):  # the terminal may have disconnected
-                    cursor.set_color(None)
-                voice.cancel()
+        while run_relay(master, control.fileno(), recorder, transcriber, model):
+            # Hyperspace detaches when its child stops. A shell can
+            # resume us with fg, in which case continue the same TUI.
+            termios.tcsetattr(0, termios.TCSADRAIN, original)
+            os.kill(os.getpid(), signal.SIGTSTP)
+            tty.setraw(0)
+            control.sendall(b'C')
     finally:
-        termios.tcsetattr(0, termios.TCSADRAIN, original)
+        control.close()
         os.close(master)
+        termios.tcsetattr(0, termios.TCSADRAIN, original)
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 
 
