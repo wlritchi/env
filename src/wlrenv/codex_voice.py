@@ -25,13 +25,11 @@ TYPING_DELAY = 0.15
 FIRST_REPEAT = 0.75
 RELEASE = 0.22
 LIMIT = 120
+POLL_INTERVAL = 0.04
 
 
-def status(message: str) -> None:
-    pane = os.getenv('TMUX_PANE')
-    if pane and (tmux := shutil.which('tmux')):
-        command = [tmux, 'display-message', '-t', pane, '-d', '2000', message]
-    elif notify := shutil.which('notify-send'):
+def notify_error(message: str) -> None:
+    if notify := shutil.which('notify-send'):
         command = [notify, '-t', '2000', 'Codex', message]
     else:
         sys.stderr.write(f'\r\n{message}\r\n')
@@ -169,14 +167,13 @@ class Dictation:
             self.capture = Capture(self.recorder)
         self.recording = True
         self.deadline = now + LIMIT
-        status('Recording · release Space to transcribe · Esc cancels')
 
     def stop(self, now: float) -> None:
         assert self.capture
         self.capture.finish()
         if not has_audio(self.capture.wav):
             self.cancel()
-            status('No audio recorded. Check the PipeWire input.')
+            notify_error('No audio recorded. Check the PipeWire input.')
             return
         # Only -o contains plain text. stdout also includes CLI diagnostics.
         self.transcribing = subprocess.Popen(  # noqa: S603
@@ -189,19 +186,18 @@ class Dictation:
         self.discard_capture()
         self.recording = False
         self.deadline = now + 60
-        status('Transcribing · Esc cancels')
 
     def tick(self, now: float) -> bytes:
         if (self.recording or self.transcribing) and now >= self.deadline:
             self.ignore_repeats = self.recording
             self.cancel()
-            status('Dictation timed out')
+            notify_error('Dictation timed out')
         elif self.recording:
             assert self.capture
             if self.capture.process.poll() is not None:
                 self.cancel()
                 self.ignore_repeats = True
-                status('Recorder stopped. Check the PipeWire input.')
+                notify_error('Recorder stopped. Check the PipeWire input.')
             elif now - self.last_space >= RELEASE:
                 self.stop(now)
         elif self.transcribing and self.transcribing.poll() is not None:
@@ -211,7 +207,8 @@ class Dictation:
                 else transcript(self.result.read_bytes())
             )
             self.cancel()
-            status('Draft inserted' if data else 'No transcript from Cohere Nano')
+            if not data:
+                notify_error('No transcript from Cohere Nano')
             return data
         if now - self.last_space >= RELEASE:
             self.ignore_repeats = False
@@ -274,13 +271,44 @@ class Dictation:
             # Never insert a late transcript after the user moves to a menu,
             # another conversation, or the external editor.
             self.cancel()
-            status('Dictation cancelled')
             if data in (b'\x1b', b'\r', b'\n'):
                 return b''
         return self.flush() + data
 
 
-def relay(master: int, voice: Dictation) -> None:
+class VoiceCursor:
+    """Animate the actual cursor, leaving the TUI's text and position alone."""
+
+    # Start bright and reach deep blue in 200 ms, even for short transcripts.
+    FADE = ('#91d7e3', '#88cde7', '#71b8ed', '#539bec', '#3d85dd', '#337bd1')
+    PULSE = FADE + FADE[-2:0:-1]
+
+    def __init__(self) -> None:
+        self.color: str | None = None
+        self.started: float | None = None
+
+    def update(self, voice: Dictation, now: float) -> None:
+        if voice.transcribing is not None:
+            if self.started is None:
+                self.started = now
+            frame = int((now - self.started) / POLL_INTERVAL) % len(self.PULSE)
+            self.set_color(self.PULSE[frame])
+        else:
+            self.started = None
+            self.set_color('#ed8796' if voice.recording else None)
+
+    def set_color(self, color: str | None) -> None:
+        if color == self.color:
+            return
+        self.color = color
+        # OSC 12 and 112 set and restore the terminal's configured cursor
+        # color. Both work through tmux without passthrough or pane commands.
+        sequence = f'\x1b]12;{color}\x1b\\' if color else '\x1b]112\x1b\\'
+        sys.stdout.buffer.write(sequence.encode())
+        sys.stdout.buffer.flush()
+
+
+def relay(master: int, voice: Dictation, cursor: VoiceCursor) -> None:
     def resize(*_: object) -> None:
         termios.tcsetwinsize(master, termios.tcgetwinsize(0))
 
@@ -300,7 +328,7 @@ def relay(master: int, voice: Dictation) -> None:
         elif (
             voice.capture or voice.transcribing or voice.pending or voice.ignore_repeats
         ):
-            timeout = 0.04
+            timeout = POLL_INTERVAL
         inputs = [master] if len(outgoing) > 65536 else [master, 0]
         ready, writable, _ = select.select(
             inputs, [master] if outgoing else [], [], timeout
@@ -335,7 +363,8 @@ def relay(master: int, voice: Dictation) -> None:
             outgoing.extend(voice.tick(now))
         except (OSError, subprocess.TimeoutExpired) as error:
             voice.cancel()
-            status(f'Dictation failed: {error}')
+            notify_error(f'Dictation failed: {error}')
+        cursor.update(voice, now)
         if writable:
             with suppress(BlockingIOError):
                 del outgoing[: os.write(master, outgoing)]
@@ -362,9 +391,12 @@ def main() -> int:
     try:
         with tempfile.TemporaryDirectory(dir=os.getenv('XDG_RUNTIME_DIR')) as directory:
             voice = Dictation(Path(directory), recorder, transcriber, model)
+            cursor = VoiceCursor()
             try:
-                relay(master, voice)
+                relay(master, voice, cursor)
             finally:
+                with suppress(OSError):  # the terminal may have disconnected
+                    cursor.set_color(None)
                 voice.cancel()
     finally:
         termios.tcsetattr(0, termios.TCSADRAIN, original)

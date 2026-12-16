@@ -15,7 +15,7 @@ from wlrenv import codex_voice as voice
 def session(tmp_path: Path, mocker: MockerFixture) -> Iterator[voice.Dictation]:
     if sys.platform != 'linux':
         pytest.skip('PipeWire capture uses Linux memfd')
-    mocker.patch.object(voice, 'status')
+    mocker.patch.object(voice, 'notify_error')
     mocker.patch.object(voice.subprocess, 'Popen').return_value.poll.return_value = None
     session = voice.Dictation(tmp_path, 'pw-record', 'transcribe-cli', 'model')
     yield session
@@ -28,8 +28,8 @@ def test_idle_capture_reused_on_confirmation(session: voice.Dictation) -> None:
     capture = session.capture
     assert capture is not None
     assert not session.recording
-    assert isinstance(voice.status, MagicMock)
-    voice.status.assert_not_called()
+    assert isinstance(voice.notify_error, MagicMock)
+    voice.notify_error.assert_not_called()
     write_audio(capture.wav, b'\x01\x00' * 512)
     assert not session.tick(2.55)
     for now in (2.6, 2.63, 2.66):
@@ -63,8 +63,8 @@ def test_delayed_capture_discarded_on_typing(session: voice.Dictation) -> None:
     assert not capture.wav.exists()
     assert isinstance(capture.process, MagicMock)
     capture.process.kill.assert_called_once()
-    assert isinstance(voice.status, MagicMock)
-    voice.status.assert_not_called()
+    assert isinstance(voice.notify_error, MagicMock)
+    voice.notify_error.assert_not_called()
     assert session.transcribing is None
 
 
@@ -92,8 +92,8 @@ def test_lone_tap(session: voice.Dictation) -> None:
     assert session.capture is None
     assert isinstance(voice.subprocess.Popen, MagicMock)
     assert voice.subprocess.Popen.call_count == 1
-    assert isinstance(voice.status, MagicMock)
-    voice.status.assert_not_called()
+    assert isinstance(voice.notify_error, MagicMock)
+    voice.notify_error.assert_not_called()
     assert not session.tick(2)
 
 
@@ -255,3 +255,34 @@ def test_quiet_speech_after_silence(tmp_path: Path) -> None:
     path = tmp_path / 'delayed.wav'
     write_audio(path, bytes(64000) + b'\x01\x00')
     assert voice.has_audio(path)
+
+
+def test_voice_cursor(
+    session: voice.Dictation, capsysbinary: pytest.CaptureFixture[bytes]
+) -> None:
+    cursor = voice.VoiceCursor()
+    session.feed(b' ', 1)
+    cursor.update(session, 1)
+    assert not capsysbinary.readouterr().out  # an ordinary tap stays invisible
+    session.feed(b'   ', 1.6)
+    cursor.update(session, 1.6)
+    cursor.update(session, 1.7)
+    assert capsysbinary.readouterr().out == b'\x1b]12;#ed8796\x1b\\'
+
+    assert session.capture is not None
+    write_audio(session.capture.wav, b'\x01\x00' * 512)
+    session.tick(2)
+    cursor.update(session, 2)
+    first = capsysbinary.readouterr().out
+    assert first == b'\x1b]12;#91d7e3\x1b\\'
+    cursor.update(session, 2.01)
+    assert not capsysbinary.readouterr().out
+    cursor.update(session, 2.15)
+    next_frame = capsysbinary.readouterr().out
+    assert next_frame.startswith(b'\x1b]12;#') and next_frame != first
+    assert not session.feed(b'\x1b', 2.2)
+    cursor.update(session, 2.2)
+    cursor.update(session, 2.3)
+    assert capsysbinary.readouterr().out == b'\x1b]112\x1b\\'
+    assert isinstance(voice.notify_error, MagicMock)
+    voice.notify_error.assert_not_called()
