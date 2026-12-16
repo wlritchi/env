@@ -429,6 +429,9 @@ binds {
     Mod+Shift+U         { move-workspace-down; }
     Mod+Shift+I         { move-workspace-up; }
 
+    // Override niri's built-in Mod+drag so it can't rearrange windows.
+    Mod+MouseLeft { spawn "true"; }
+
     // You can bind mouse wheel scroll ticks using the following syntax.
     // These binds will change direction based on the natural-scroll setting.
     //
