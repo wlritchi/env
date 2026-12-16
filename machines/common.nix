@@ -21,6 +21,7 @@ in
     ./hyperspace-launcher.nix
     ./hyperspace-server.nix
     ./librewolf.nix
+    ./llm-telemetry.nix
     ./service-env.nix
     ./ssh-identities.nix
     ./subspace-server.nix

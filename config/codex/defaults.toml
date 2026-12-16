@@ -1,1 +1,11 @@
 approvals_reviewer = "auto_review"
+
+# Usage events go to the OTLP collector for the LLM cost dashboard. Codex reads
+# OTEL settings only from this table, not from OTEL_* variables. Without
+# metrics_exporter, Codex sends metrics to OpenAI (statsig). The collector
+# uses only the logs, and it has no traces pipeline.
+[otel]
+log_user_prompt = false
+exporter = { otlp-http = { endpoint = "https://otel.wlritchi.com/v1/logs", protocol = "binary" } }
+trace_exporter = "none"
+metrics_exporter = "none"

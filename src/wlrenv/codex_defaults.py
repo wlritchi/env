@@ -10,6 +10,10 @@ from tomlkit.exceptions import TOMLKitError
 
 from wlrenv.config_file import read_config, replace_config
 
+# Tables that defaults.toml replaces as a whole. Other tables can contain local
+# trust records or plugin settings, so defaults.toml cannot set them.
+OWNED_TABLES = frozenset({'otel'})
+
 
 def apply_defaults(defaults_path: Path, path: Path) -> None:
     with defaults_path.open('rb') as source:
@@ -21,8 +25,12 @@ def apply_defaults(defaults_path: Path, path: Path) -> None:
     changed = False
     for key, value in defaults.items():
         previous = current.get(key)
-        # A whole table could contain local trust records or plugin settings.
-        if isinstance(value, (dict, list)) or isinstance(previous, (dict, list)):
+        if key in OWNED_TABLES:
+            if not isinstance(value, dict) or not isinstance(
+                previous, (dict, type(None))
+            ):
+                raise ValueError(f'{key}: must be a table')
+        elif isinstance(value, (dict, list)) or isinstance(previous, (dict, list)):
             raise ValueError(f'{key}: only top-level scalar settings are supported')
         if type(previous) is not type(value) or previous != value:
             config[key] = value

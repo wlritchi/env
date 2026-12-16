@@ -12,3 +12,10 @@ else
     export EDITOR=vim
 fi
 export VISUAL="$EDITOR"
+# Antigravity CLI usage events for the LLM cost dashboard. Keep these the same
+# as machines/llm-telemetry.nix, which sets them for user services.
+export ANTIGRAVITY_OTEL_ENABLED=true
+export ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.wlritchi.com
+export ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export ANTIGRAVITY_OTEL_LOGS_EXPORTER=otlp
+export ANTIGRAVITY_OTEL_TRACES_EXPORTER=none
