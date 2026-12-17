@@ -1,7 +1,8 @@
-"""Hold Space in the Codex TUI to dictate. Requires Linux, pw-record and transcribe.cpp."""
+"""Codex TUI input on Linux. Optional dictation uses pw-record and transcribe.cpp."""
 
 import errno
 import os
+import re
 import select
 import shutil
 import signal
@@ -64,6 +65,38 @@ def transcript(output: bytes) -> bytes:
     text = ' '.join(output.decode(errors='replace').split())
     text = ''.join(c for c in text if c.isprintable()).strip()
     return PASTE + text.encode() + END_PASTE if text else b''
+
+
+class Keyboard:
+    """Translate a typed backslash followed by Enter, even across PTY reads."""
+
+    # ESC backslash terminates terminal replies and can also mean Alt+backslash.
+    events = re.compile(rb'\x1b\[20[01]~|(?<!\x1b)\\\r')
+
+    def __init__(self) -> None:
+        self.pasting = False
+        self.tail = b''
+
+    def feed(self, data: bytes) -> bytes:
+        # Retain just enough history to recognize a split paste marker. The
+        # backslash is visible immediately, so replace it with Backspace, Ctrl-J.
+        start = len(self.tail)
+        combined = self.tail + data
+        self.tail = combined[-(len(PASTE) - 1) :]
+        output = bytearray()
+        for event in self.events.finditer(combined):
+            if event.end() <= start:
+                continue
+            if event[0] in (PASTE, END_PASTE):
+                self.pasting = event[0] == PASTE
+            elif not self.pasting:
+                output.extend(combined[start : event.end() - 1])
+                output.extend(b'\x7f\n')
+                start = event.end()
+        if not output:
+            return data
+        output.extend(combined[start:])
+        return bytes(output)
 
 
 class Capture:
@@ -135,8 +168,6 @@ class Dictation:
         self.deadline = 0.0
         self.pending = 0
         self.last_space = 0.0
-        self.pasting = False
-        self.tail = b''
         self.ignore_repeats = False
 
     def discard_capture(self) -> None:
@@ -188,6 +219,13 @@ class Dictation:
         self.recording = False
         self.deadline = now + 60
 
+    def timeout(self) -> float | None:
+        if self.capture_at is not None:
+            return max(0.0, self.capture_at - time.monotonic())
+        if self.capture or self.transcribing or self.pending or self.ignore_repeats:
+            return POLL_INTERVAL
+        return None
+
     def tick(self, now: float) -> bytes:
         if (self.recording or self.transcribing) and now >= self.deadline:
             self.ignore_repeats = self.recording
@@ -238,16 +276,10 @@ class Dictation:
         self.pending = 0
         return spaces
 
-    def feed(self, data: bytes, now: float) -> bytes:
+    def feed(self, data: bytes, now: float, *, pasting: bool = False) -> bytes:
         idle = now - self.last_input >= IDLE
         self.last_input = now
-        # Track bracketed paste even if a marker straddles two reads.
-        combined = self.tail + data
-        self.tail = combined[-(len(PASTE) - 1) :]
-        if PASTE in combined or END_PASTE in combined:
-            self.pasting = combined.rfind(PASTE) > combined.rfind(END_PASTE)
-
-        if not self.pasting and data and not data.strip(b' '):
+        if not pasting and data and not data.strip(b' '):
             if self.recording or self.ignore_repeats:
                 self.last_space = now
                 return b''
@@ -330,7 +362,9 @@ def run_job(codex: str, args: list[str], control: socket.socket) -> int:
         os.killpg(pid, signal.SIGCONT)
 
 
-def relay(master: int, control: int, voice: Dictation, cursor: VoiceCursor) -> bool:
+def relay(
+    master: int, control: int, voice: Dictation | None, cursor: VoiceCursor
+) -> bool:
     """Return True when the foreground job stops, False when the relay ends."""
 
     def resize(*_: object) -> None:
@@ -340,20 +374,14 @@ def relay(master: int, control: int, voice: Dictation, cursor: VoiceCursor) -> b
     resize()
     # Limit outstanding input so a large paste cannot deadlock against a redraw.
     outgoing = bytearray()
-    # Only interpret holds while the TUI accepts bracketed pastes. Leave
+    # Only interpret shortcuts while the TUI accepts bracketed pastes. Leave
     # ordinary CLI commands and prompts outside the TUI alone.
-    accepting_paste = False
+    keyboard: Keyboard | None = None
     tail = b''
     sources = [master, control]
     os.set_blocking(master, False)
     while True:
-        timeout = None
-        if voice.capture_at is not None:
-            timeout = max(0.0, voice.capture_at - time.monotonic())
-        elif (
-            voice.capture or voice.transcribing or voice.pending or voice.ignore_repeats
-        ):
-            timeout = POLL_INTERVAL
+        timeout = voice.timeout() if voice else None
         inputs = sources if len(outgoing) > 65536 else [*sources, 0]
         ready, writable, _ = select.select(
             inputs, [master] if outgoing else [], [], timeout
@@ -372,8 +400,8 @@ def relay(master: int, control: int, voice: Dictation, cursor: VoiceCursor) -> b
             enable = combined.rfind(b'\x1b[?2004h')
             disable = combined.rfind(b'\x1b[?2004l')
             if max(enable, disable) >= 0:
-                accepting_paste = enable > disable
-                if not accepting_paste:
+                keyboard = Keyboard() if enable > disable else None
+                if not keyboard and voice:
                     voice.cancel()
                     outgoing.extend(voice.flush())
             sys.stdout.buffer.write(output)
@@ -386,27 +414,37 @@ def relay(master: int, control: int, voice: Dictation, cursor: VoiceCursor) -> b
             # to the session leader before it exits with the job's status.
             sources.remove(control)
         now = time.monotonic()
-        try:
-            if 0 in ready:
-                data = os.read(0, 65536)
-                if not data:
-                    return False
-                outgoing.extend(voice.feed(data, now) if accepting_paste else data)
-            outgoing.extend(voice.tick(now))
-        except (OSError, subprocess.TimeoutExpired) as error:
-            voice.cancel()
-            notify_error(f'Dictation failed: {error}')
-        cursor.update(voice, now)
+        data = b''
+        if 0 in ready:
+            data = os.read(0, 65536)
+            if not data:
+                return False
+            if keyboard:
+                data = keyboard.feed(data)
+        if voice:
+            try:
+                if data and keyboard:
+                    data = voice.feed(data, now, pasting=keyboard.pasting)
+                outgoing.extend(data)
+                outgoing.extend(voice.tick(now))
+            except (OSError, subprocess.TimeoutExpired) as error:
+                voice.cancel()
+                notify_error(f'Dictation failed: {error}')
+            cursor.update(voice, now)
+        else:
+            outgoing.extend(data)
         if writable:
             with suppress(BlockingIOError):
                 del outgoing[: os.write(master, outgoing)]
 
 
 def run_relay(
-    master: int, control: int, recorder: str, transcriber: str, model: str
+    master: int, control: int, voice_args: tuple[str, str, str] | None
 ) -> bool:
+    if not voice_args:
+        return relay(master, control, None, VoiceCursor())
     with tempfile.TemporaryDirectory(dir=os.getenv('XDG_RUNTIME_DIR')) as directory:
-        voice = Dictation(Path(directory), recorder, transcriber, model)
+        voice = Dictation(Path(directory), *voice_args)
         cursor = VoiceCursor()
         try:
             return relay(master, control, voice, cursor)
@@ -421,13 +459,18 @@ def terminate(signum: int, _frame: FrameType | None) -> None:
 
 
 def main() -> int:
-    recorder, transcriber, model, *args = sys.argv[1:]
+    if sys.argv[1] == '--keyboard-only':
+        voice_args = None
+        args = sys.argv[2:]
+    else:
+        recorder, transcriber, model, *args = sys.argv[1:]
+        voice_args = (recorder, transcriber, model)
     # Keep the attach override out of the daemon and any nested sessions.
-    if os.environ.get('HYPERSPACE_CODEX_BIN') == 'wlr-codex-voice':
+    if os.environ.get('HYPERSPACE_CODEX_BIN') in ('wlr-codex-voice', 'wlr-codex-input'):
         del os.environ['HYPERSPACE_CODEX_BIN']
     codex = shutil.which('codex')
     if not codex:
-        sys.exit('wlr-codex-voice requires codex on PATH')
+        sys.exit('The Codex input wrapper requires codex on PATH')
     if not (os.isatty(0) and os.isatty(1)):
         os.execv(codex, [codex, *args])  # noqa: S606
     control, job = socket.socketpair()
@@ -442,7 +485,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, terminate)
     original = tty.setraw(0)
     try:
-        while run_relay(master, control.fileno(), recorder, transcriber, model):
+        while run_relay(master, control.fileno(), voice_args):
             # Hyperspace detaches when its child stops. A shell can
             # resume us with fg, in which case continue the same TUI.
             termios.tcsetattr(0, termios.TCSADRAIN, original)

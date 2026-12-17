@@ -506,6 +506,14 @@ command -v k9sx > /dev/null 2>&1 && alias k9s='k9sx'
 if [[ -x $(type -P wlr-codex-voice) && -x $(type -P codex) ]]; then
     alias codex='codex-voice-shim codex'
     type -P hyperspace >/dev/null && alias hyperspace='codex-voice-shim hyperspace'
+
+    # Remote attach uses a noninteractive login shell and may call hyperspace
+    # by absolute path. Neither case goes through the alias above.
+    if [[ -n ${SSH_CONNECTION:-} && -z ${HYPERSPACE_CODEX_BIN:-} &&
+          ${BASH_EXECUTION_STRING:-} =~ ^([^[:space:]]*/)?hyperspace' attach --no-remote ' &&
+          -x $(type -P wlr-codex-input) ]]; then
+        export HYPERSPACE_CODEX_BIN=wlr-codex-input
+    fi
 fi
 
 # secwrap: wrap commands with secrets from pass/passage

@@ -112,12 +112,39 @@ def test_multiple_taps(session: voice.Dictation) -> None:
     assert session.tick(3.1) == b' '
 
 
+def test_backslash_enter_across_reads() -> None:
+    keyboard = voice.Keyboard()
+    assert keyboard.feed(b'one\\') == b'one\\'
+    assert keyboard.feed(b'\rtwo\\\rthree\r') == b'\x7f\ntwo\\\x7f\nthree\r'
+    # Retained history must never replay a previous Enter.
+    assert keyboard.feed(b'\\\r') == b'\\\x7f\n'
+    assert keyboard.feed(b'\r') == b'\r'
+
+
+def test_only_immediate_typed_enter_continues() -> None:
+    keyboard = voice.Keyboard()
+    for data in (b'\\n', b'\\ \r', b'\\\x7f\r', b'\\\n', b'\x1b\\\r', b'\\\x1b[D\r'):
+        assert keyboard.feed(data) == data
+
+
+def test_paste_and_typed_keys_in_same_read() -> None:
+    paste = voice.PASTE + b'\\\rtext\\' + voice.END_PASTE
+    data = b'\\\r' + paste + b'\r\\\r'
+    expected = b'\\\x7f\n' + paste + b'\r\\\x7f\n'
+    for split in range(len(data) + 1):
+        keyboard = voice.Keyboard()
+        assert keyboard.feed(data[:split]) + keyboard.feed(data[split:]) == expected
+        assert not keyboard.pasting
+
+
 def test_pasted_spaces_are_literal(session: voice.Dictation) -> None:
+    keyboard = voice.Keyboard()
     assert not session.feed(b' ', 1)
-    assert session.feed(voice.PASTE[:4], 1.1) == b' ' + voice.PASTE[:4]
+    assert session.feed(keyboard.feed(voice.PASTE[:4]), 1.1) == b' ' + voice.PASTE[:4]
     for chunk in [voice.PASTE[4:], *([b' '] * 10), voice.END_PASTE]:
-        assert session.feed(chunk, 1.2) == chunk
-    assert not session.pasting
+        data = keyboard.feed(chunk)
+        assert session.feed(data, 1.2, pasting=keyboard.pasting) == chunk
+    assert not keyboard.pasting
     assert session.capture is None
     assert session.transcribing is None
 
@@ -291,6 +318,48 @@ def test_voice_cursor(
     assert capsysbinary.readouterr().out == b'\x1b]112\x1b\\'
     assert isinstance(voice.notify_error, MagicMock)
     voice.notify_error.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'args', [['--keyboard-only'], ['recorder', 'transcribe', 'model']]
+)
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux input wrappers')
+def test_continuation_only_in_tui(tmp_path: Path, args: list[str]) -> None:
+    codex = tmp_path / 'codex'
+    codex.write_text(
+        f'#!{sys.executable}\n'
+        r"""
+import os, tty
+tty.setraw(0)
+for mode, expected in [(b'', b'\\\r'), (b'h', b'\\\x7f\n'), (b'l', b'\\\r')]:
+    os.write(1, (b'\x1b[?2004' + mode if mode else b'') + b'ready')
+    for byte in expected:
+        assert os.read(0, 1) == bytes([byte])
+"""
+    )
+    codex.chmod(0o755)
+    master, slave = os.openpty()
+    try:
+        with subprocess.Popen(  # noqa: S603
+            [sys.executable, voice.__file__, *args],
+            stdin=slave,
+            stdout=slave,
+            env={'PATH': str(tmp_path), 'XDG_RUNTIME_DIR': str(tmp_path)},
+        ) as proc:
+            try:
+                for _ in range(3):
+                    output = b''
+                    while b'ready' not in output:
+                        assert select.select([master], [], [], 5)[0], output
+                        output += os.read(master, 4096)
+                    os.write(master, b'\\\r')
+                assert proc.wait(timeout=5) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    finally:
+        os.close(slave)
+        os.close(master)
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Linux voice wrapper')

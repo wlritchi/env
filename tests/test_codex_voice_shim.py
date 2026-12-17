@@ -12,7 +12,7 @@ BASH = shutil.which('bash') or '/bin/bash'
 def commands(tmp_path: Path) -> Path:
     # Restrict PATH to the fixture, even on a machine with Codex installed.
     (tmp_path / 'bash').symlink_to(BASH)
-    for name in ('hyperspace', 'codex', 'wlr-codex-voice'):
+    for name in ('hyperspace', 'codex', 'wlr-codex-voice', 'wlr-codex-input'):
         path = tmp_path / name
         path.write_text(
             f'#!{BASH}\n'
@@ -63,11 +63,47 @@ def test_keep_harness_discovery_when_either_binary_is_missing(
     assert launch(commands, 'hyperspace', 'attach') == expected
 
 
-def test_no_audio_server(commands: Path) -> None:
-    env = {'PIPEWIRE_REMOTE': '', 'XDG_RUNTIME_DIR': str(commands)}
-    assert launch(commands, 'codex', **env) == ['codex', 'unset']
+@pytest.mark.parametrize('ssh', ['', 'remote'])
+def test_keyboard_only_without_audio(commands: Path, ssh: str) -> None:
+    env = {
+        'PIPEWIRE_REMOTE': '',
+        'XDG_RUNTIME_DIR': str(commands),
+        'SSH_CONNECTION': ssh,
+    }
+    assert launch(commands, 'codex', **env) == ['wlr-codex-input', 'unset']
     assert launch(commands, 'hyperspace', 'attach', **env) == [
         'hyperspace',
-        'unset',
+        'wlr-codex-input',
         'attach',
+    ]
+
+
+def test_remote_attach_by_absolute_path(commands: Path) -> None:
+    # Emulate the SSH login shell reading env.bash before evaluating -c.
+    startup = commands / 'startup'
+    startup.write_text(
+        f'unset BASH_ENV\nsource "{SHIM.parents[2]}/env.bash" >/dev/null\n'
+    )
+    result = subprocess.check_output(  # noqa: S603
+        [
+            BASH,
+            '--noprofile',
+            '-l',
+            '-c',
+            f'{commands}/hyperspace attach --no-remote id',
+        ],
+        env={
+            'HOME': str(commands),
+            'BASH_ENV': str(startup),
+            'PATH': f'{commands}:/usr/bin:/bin',
+            'SSH_CONNECTION': 'remote',
+        },
+        text=True,
+    )
+    assert result.splitlines() == [
+        'hyperspace',
+        'wlr-codex-input',
+        'attach',
+        '--no-remote',
+        'id',
     ]
