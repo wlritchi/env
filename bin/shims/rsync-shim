@@ -57,7 +57,7 @@ def option_names(args: list[str]) -> set[str]:
 def main() -> None:
     args = sys.argv[1:]
     options = option_names(args)
-    # In a longer command line, -h means --human-readable.
+    # A lone -h is help. With other arguments, -h means --human-readable.
     asks_help = '--help' in options or args == ['-h']
 
     if args and BYPASS not in options and not asks_help:
