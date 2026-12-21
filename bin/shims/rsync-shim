@@ -7,66 +7,69 @@
 # ]
 # ///
 
-import argparse
 import os
 import sys
 from textwrap import dedent
 
+BYPASS = '--allow-unsafe-copy'
 
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Wrapper for rsync that enforces best practices",
-        add_help=False,
-    )
+# Short options that take a value. In a cluster such as `-avessh`, the value
+# starts after the option letter, or is the next argument if the letter is last.
+SHORT_WITH_VALUE = frozenset('B@efMT')
 
-    parser.add_argument('-c', '--checksum', action='store_true')
-    parser.add_argument('-h', '--help', action='store_true')
-    parser.add_argument(
-        '--allow-unsafe-copy',
-        action='store_true',
-        help="Allow rsync to run without checksum verification (not recommended)",
-    )
+CHECKSUM_ERROR = """
+    Error: rsync requires --checksum mode for safe file comparisons.
+    Without checksums, rsync only compares size and modification time,
+    which can lead to data corruption or missed transfers.
+    To bypass this check, use --allow-unsafe-copy (not recommended).
+    """
 
-    args, unknown = parser.parse_known_args()
+PARTIAL_ERROR = """
+    Error: -P and --partial keep an interrupted file under its real name.
+    A later run with --ignore-existing (or --append) then takes the truncated
+    file as complete and never repairs it.
+    Use --partial-dir=.rsync-partial --progress (or --info=progress2) instead.
+    To bypass this check, use --allow-unsafe-copy (not recommended).
+    """
 
-    has_combined_checksum = False
-    for arg in sys.argv[1:]:
-        # Stop processing options if we see '--' (POSIX convention for end of options)
+
+def option_names(args: list[str]) -> set[str]:
+    """Return the options in args as `-x` and `--name` strings, without values."""
+    names: set[str] = set()
+    skip_value = False
+    for arg in args:
+        if skip_value:
+            skip_value = False
+            continue
         if arg == '--':
             break
-        if arg.startswith('-') and not arg.startswith('--') and 'c' in arg:
-            has_combined_checksum = True
-            break
+        if arg.startswith('--'):
+            names.add(arg.split('=', 1)[0])
+        elif arg.startswith('-') and arg != '-':
+            for i, letter in enumerate(arg[1:], start=1):
+                names.add('-' + letter)
+                if letter in SHORT_WITH_VALUE:
+                    skip_value = i == len(arg) - 1
+                    break
+    return names
 
-    # Filter out our custom arguments from the arguments we'll pass to rsync
-    rsync_args: list[str] = ["rsync"]
-    for arg in sys.argv[1:]:
-        if arg != "--allow-unsafe-copy":
-            rsync_args.append(arg)
 
-    if not any(
-        (
-            len(sys.argv) <= 1,
-            args.checksum,
-            has_combined_checksum,
-            args.allow_unsafe_copy,
-            args.help,
-        )
-    ):
-        print(
-            dedent(
-                """
-                Error: rsync requires --checksum mode for safe file comparisons.
-                Without checksums, rsync only compares size and modification time,
-                which can lead to data corruption or missed transfers.
-                To bypass this check, use --allow-unsafe-copy (not recommended).
-                """
-            ).strip(),
-            file=sys.stderr,
-        )
-        sys.exit(1)
+def main() -> None:
+    args = sys.argv[1:]
+    options = option_names(args)
+    # In a longer command line, -h means --human-readable.
+    asks_help = '--help' in options or args == ['-h']
 
-    os.execvp("/usr/bin/rsync", rsync_args)  # noqa: S606
+    if args and BYPASS not in options and not asks_help:
+        if not options & {'-c', '--checksum'}:
+            print(dedent(CHECKSUM_ERROR).strip(), file=sys.stderr)
+            sys.exit(1)
+        if options & {'-P', '--partial'}:
+            print(dedent(PARTIAL_ERROR).strip(), file=sys.stderr)
+            sys.exit(1)
+
+    rsync_args = ['rsync', *(arg for arg in args if arg != BYPASS)]
+    os.execvp('/usr/bin/rsync', rsync_args)  # noqa: S606
 
 
 if __name__ == '__main__':
