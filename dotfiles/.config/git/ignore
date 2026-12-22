@@ -1,2 +1,3 @@
 **/.claude/*.local.*
+**/.claude/settings.local.json
 **/.entire/*.local.*
