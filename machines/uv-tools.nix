@@ -73,7 +73,7 @@ in
       # The hyperspace plugin's hooks and custom.hyperspace-launcher run this
       # client. The codex extra adds the Codex harness plugin.
       hyperspace-client = {
-        spec = "hyperspace-client[codex] @ git+https://github.com/wlritchi/hyperspace@client-v0.39.2#subdirectory=client";
+        spec = "hyperspace-client[codex] @ git+https://github.com/wlritchi/hyperspace@client-v0.41.1#subdirectory=client";
       };
     };
 
