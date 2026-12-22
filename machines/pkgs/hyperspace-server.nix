@@ -15,6 +15,7 @@
 {
   lib,
   stdenvNoCC,
+  callPackage,
   fetchFromGitHub,
   python3,
   makeWrapper,
@@ -69,7 +70,7 @@ let
       };
     });
 in
-stdenvNoCC.mkDerivation {
+stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "hyperspace-server";
   version = src.shortRev or "dirty";
 
@@ -117,10 +118,19 @@ stdenvNoCC.mkDerivation {
     runHook postInstallCheck
   '';
 
+  passthru = {
+    inherit python;
+    # The files of the default embedding model, for localModelDir in
+    # machines/hyperspace-server.nix.
+    embeddingModel = callPackage ./hyperspace-embedding-model.nix {
+      server = finalAttrs.finalPackage;
+    };
+  };
+
   meta = {
     description = "Append-only backup store for coding-agent transcripts, with session teleport";
     homepage = "https://github.com/wlritchi/hyperspace";
     mainProgram = "hyperspace-server";
     platforms = lib.platforms.unix;
   };
-}
+})

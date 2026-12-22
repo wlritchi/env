@@ -17,8 +17,9 @@
 # on loopback.
 #
 # Transcript search is semantic (hybrid) by default. At its first search, the
-# server downloads the embedding model from Hugging Face into dataDir/models.
-# Set HYPERSPACE_EMBEDDER = "none" in `environment` for text search only.
+# server downloads the embedding model from Hugging Face into dataDir/models,
+# unless localModelDir gives it a directory of the model files. Set
+# HYPERSPACE_EMBEDDER = "none" in `environment` for text search only.
 # After the upgrade to a server with search, run `hyperspace backfill-search`
 # once to index the existing sessions.
 {
@@ -53,6 +54,11 @@ let
   }
   // lib.optionalAttrs (cfg.wakeTokenFile != null) {
     WLR_HYPERSPACE_WAKE_TOKEN_FILE = cfg.wakeTokenFile;
+  }
+  // lib.optionalAttrs (cfg.localModelDir != null) {
+    # Interpolation, not toString: a Nix path goes into the store, and the
+    # unit then keeps a package (or that store copy) from garbage collection.
+    HYPERSPACE_LOCAL_MODEL_DIR = "${cfg.localModelDir}";
   }
   // cfg.environment;
 
@@ -133,6 +139,25 @@ in
         session's harness (claude-code, codex or agy) in place of
         {harness}. A message to a stopped session then makes the launcher
         (custom.hyperspace-launcher) resume it.
+      '';
+    };
+
+    localModelDir = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      example = lib.literalExpression "config.custom.hyperspace-server.package.embeddingModel";
+      description = ''
+        A directory with the files of the embedding model
+        (HYPERSPACE_LOCAL_MODEL_DIR). The server loads the model from it and
+        never downloads. The files must match the SHA-256 pins of the server.
+        If they do not, semantic search stays off and the server logs the bad
+        file.
+
+        `package.embeddingModel` gets the pinned files into the Nix store. A
+        string such as "/srv/models/granite" names a directory outside the
+        store; the deploy doc of the hyperspace repository tells how to get
+        the files with `hf download`. A Nix path (not a string) is copied
+        into the store.
       '';
     };
 
