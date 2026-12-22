@@ -100,6 +100,7 @@ On macOS, `wlr-nix-rebuild` also runs nix-darwin (`darwin-rebuild`) for system-l
 ## Agent Notes
 After each session, update this file (`AGENTS.md`, symlinked as `CLAUDE.md`) with any important learnings about working with this repository. Keep it under 24,000 bytes (Antigravity's per-file rule cap).
 
+- **Global agent guidance**: shared rules go in `dotfiles/.agents/AGENTS.md`; Claude-only rules in `dotfiles/.claude/rules/` (e.g. worktree merge steps).
 - **Commit signing is required**: This repo syncs across multiple machines that verify signatures. Do not use `--no-gpg-sign`; wait for the user to have their YubiKey available if signing fails.
 - **FreeCAD preferences**: Set in `_WLR_SETTINGS` in `dotfiles/.local/share/FreeCAD/v1-1/Mod/WlrPrefs/Init.py`, not `user.cfg` (overwritten on exit). FreeCAD runs `Init.py` with `exec()` and separate globals/locals, so functions there cannot see module-level names. Shortcuts go in `BaseApp/Preferences/Shortcut` (`Shortcut/Settings` holds settings like `ShortcutTimeout`). Sketcher always deletes on Delete via its own event filter. Test against a copy of `user.cfg`: `freecadcmd --user-cfg COPY -c ...` or `QT_QPA_PLATFORM=offscreen freecad --user-cfg COPY script.py` (write results to a file, then `os._exit(0)`). The GUI ignores `--module-path` and loads only the linked add-on from main.
 - **Neovim plugin updates**: When updating nvim plugin configs, ask the user to open nvim and let Lazy sync/update before committing so `lazy-lock.json` stays updated.
