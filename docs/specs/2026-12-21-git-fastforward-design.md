@@ -41,6 +41,10 @@ lock (`~/.local/state/wlrenv/git-fastforward.lock`) lets one run at a time; a se
 - A repository with `wlrenv.autoFastForward = false` in its config.
 - A path that is not a git repository (for example, a removed clone).
 
+If `~/.wlrenv`, `~/.wlrenv-private`, `$WLR_ENV_PATH`, or `$PRIVATE_ENV_PATH` is a directory but git
+cannot give its common directory, the run stops and changes nothing, because it cannot exclude the
+linked worktrees of that repository.
+
 ### Step 1: remote-tracking branches
 
 For each remote (except a remote with `remote.NAME.skipFetchAll = true`):
@@ -85,7 +89,15 @@ For a branch that is checked out in a worktree, the job moves the worktree if:
 - no tracked file has staged or unstaged changes (untracked files are permitted).
 
 Then it runs `git -C WORKTREE merge --ff-only --no-autostash UPSTREAM`. Git refuses if the
-change would overwrite an untracked file. The `post-merge` hook runs, as for a `git pull` by hand.
+change would overwrite an untracked file.
+
+### No hooks
+
+Each git command of the job runs with `core.hooksPath=/dev/null`, so no hook runs: not
+`post-merge`, and not `reference-transaction` on each ref update. After a fetch, a hook can come
+from the remote (a tracked `core.hooksPath`, or a pre-commit config with a `post-merge` stage), and
+no user sees the run. A repository that needs its `post-merge` hook after an update must be pulled
+by hand.
 
 The checks use `-c core.fsmonitor=false` and `GIT_OPTIONAL_LOCKS=0`, so that the job does not
 start an fsmonitor daemon in each worktree and does not lock the index that another process uses.

@@ -281,3 +281,29 @@ def test_fast_forward_refspecs() -> None:
     assert git_fastforward.fast_forward_refspecs(['+refs/*:refs/*']) == []
     assert git_fastforward.fast_forward_refspecs(['refs/heads/main']) == []
     assert git_fastforward.fast_forward_refspecs(['^refs/heads/tmp/*']) == []
+
+
+def test_hooks_do_not_run(world: World) -> None:
+    hooks = world.repo / 'tracked-hooks'
+    hooks.mkdir()
+    marker = world.home / 'hook-ran'
+    for name in ('post-merge', 'reference-transaction'):
+        hook = hooks / name
+        hook.write_text(f'#!/bin/sh\ntouch {marker}\n')
+        hook.chmod(0o755)
+    git(world.repo, 'config', 'core.hooksPath', str(hooks))
+    new = world.advance()
+    world.run(str(world.repo))
+    assert rev(world.repo, 'main') == new
+    assert not marker.exists()
+
+
+def test_stops_if_wlrenv_is_not_readable(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (world.home / '.wlrenv').mkdir()
+    old = rev(world.repo, 'origin/main')
+    world.advance()
+    assert world.run(str(world.repo)) == 1
+    assert rev(world.repo, 'origin/main') == old
+    assert '.wlrenv' in capsys.readouterr().err

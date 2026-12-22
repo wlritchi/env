@@ -41,6 +41,10 @@ IN_PROGRESS = (
 # For checks only: do not start an fsmonitor daemon in each worktree.
 NO_FSMONITOR = ('-c', 'core.fsmonitor=false')
 
+# No hook runs: after a fetch, a hook can come from the remote (a tracked
+# core.hooksPath, or a pre-commit config), and no user sees the run.
+NO_HOOKS = ('-c', 'core.hooksPath=/dev/null')
+
 
 class GitError(Exception):
     pass
@@ -119,7 +123,7 @@ class Repo:
         env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         result = subprocess.run(  # noqa: S603
-            ['git', '-C', str(cwd or self.path), *args],  # noqa: S607
+            ['git', '-C', str(cwd or self.path), *NO_HOOKS, *args],  # noqa: S607
             env=env or self.env,
             capture_output=True,
             text=True,
@@ -399,9 +403,14 @@ def excluded_repos(env: dict[str, str]) -> tuple[set[Path], set[Path]]:
     common_dirs: set[Path] = set()
     for candidate in candidates:
         paths.add(candidate.resolve())
-        found = common_dir(candidate, env) if candidate.is_dir() else None
-        if found is not None:
-            common_dirs.add(found)
+        if not candidate.is_dir():
+            continue
+        found = common_dir(candidate, env)
+        if found is None:
+            # Without the common dir, a linked worktree of this repository
+            # is not excluded, so stop.
+            raise GitError(f'cannot read the git common dir of {candidate}')
+        common_dirs.add(found)
     return paths, common_dirs
 
 
@@ -496,7 +505,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not locked:
             print('wlr-git-fastforward: another run is in progress, stopped')
             return 0
-        excluded = excluded_repos(env)
+        try:
+            excluded = excluded_repos(env)
+        except GitError as error:
+            print(f'wlr-git-fastforward: {error}', file=sys.stderr)
+            return 1
         for path in repos:
             update_repo(path, env, excluded, args.dry_run, args.verbose)
     return 0
