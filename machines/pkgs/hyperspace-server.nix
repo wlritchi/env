@@ -15,6 +15,7 @@
 {
   lib,
   stdenvNoCC,
+  fetchFromGitHub,
   python3,
   makeWrapper,
   src,
@@ -22,11 +23,51 @@
 
 let
   python = python3.withPackages (ps: [
+    ps.numpy
     ps.prometheus-client
     ps.starlette
     ps.uvicorn
     ps.zstandard
+    (fastembed ps)
   ]);
+
+  # Semantic search uses fastembed. The default model
+  # (granite-embedding-small-english-r2) needs fastembed 0.10 or later, and
+  # nixpkgs has an older version.
+  fastembed =
+    ps:
+    ps.fastembed.overridePythonAttrs (old: rec {
+      version = "0.10.0";
+      src = fetchFromGitHub {
+        owner = "qdrant";
+        repo = "fastembed";
+        tag = "v${version}";
+        hash = "sha256-kOXfh/+Zt+cQne7ZF/pNxgxqxZBRuWXvmioCSl5TFg8=";
+      };
+      # 0.10 builds with uv_build and pins one minor version of it. nixpkgs
+      # has a different version, so postPatch removes the pin.
+      build-system = [ ps.uv-build ];
+      postPatch = (old.postPatch or "") + ''
+        substituteInPlace pyproject.toml \
+          --replace-fail '"uv_build>=0.13.0,<0.14.0"' '"uv_build"'
+      '';
+      dependencies = lib.filter (
+        p:
+        !(lib.elem (p.pname or "") [
+          "pystemmer"
+          "snowballstemmer"
+        ])
+      ) old.dependencies;
+      # nixpkgs marks aarch64-linux as a bad platform because onnxruntime
+      # aborts in the import check. This override skips the check there and
+      # removes the mark: outside the build sandbox, onnxruntime works.
+      pythonImportsCheck = lib.optionals (
+        !python3.stdenv.hostPlatform.isAarch64 || !python3.stdenv.hostPlatform.isLinux
+      ) old.pythonImportsCheck;
+      meta = old.meta // {
+        badPlatforms = [ ];
+      };
+    });
 in
 stdenvNoCC.mkDerivation {
   pname = "hyperspace-server";

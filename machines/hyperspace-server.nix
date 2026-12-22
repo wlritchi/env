@@ -15,6 +15,12 @@
 #
 # The client accepts plain HTTP only to a loopback address, so keep the server
 # on loopback.
+#
+# Transcript search is semantic (hybrid) by default. At its first search, the
+# server downloads the embedding model from Hugging Face into dataDir/models.
+# Set HYPERSPACE_EMBEDDER = "none" in `environment` for text search only.
+# After the upgrade to a server with search, run `hyperspace backfill-search`
+# once to index the existing sessions.
 {
   config,
   lib,
@@ -83,7 +89,8 @@ in
       default = "${config.xdg.dataHome}/hyperspace";
       defaultText = lib.literalExpression ''"''${config.xdg.dataHome}/hyperspace"'';
       description = ''
-        Where the server keeps the transcripts, its index, and accounts.toml.
+        Where the server keeps the transcripts, its index, accounts.toml, the
+        search index (search.sqlite3), and the embedding model (models/).
         Back it up: it is the only copy of the backed-up sessions.
       '';
     };
