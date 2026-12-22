@@ -18,6 +18,7 @@ let
 in
 {
   imports = [
+    ./git-fastforward.nix
     ./hyperspace-launcher.nix
     ./hyperspace-server.nix
     ./librewolf.nix

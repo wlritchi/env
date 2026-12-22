@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: wlr-git-fastforward-service
+#
+# Entry point of the git fast-forward timer (machines/git-fastforward.nix).
+# Runs wlr-git-fastforward in the environment that an interactive shell has.
+# See docs/specs/2026-12-21-git-fastforward-design.md.
+#
+# Dependencies: bash, wlr-service-exec, wlr-git-fastforward (wlr-install-self)
+
+dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "$dir/wlr-service-exec" wlr-git-fastforward

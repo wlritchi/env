@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: wlr-service-exec COMMAND [ARG]...
+#
+# Sets up the environment that an interactive shell has, then runs COMMAND.
+# The entry points of wlrenv timers (systemd units and launchd agents) use it.
+#
+# Dependencies: bash, env.bash
+
+if [ $# -eq 0 ]; then
+    echo 'usage: wlr-service-exec COMMAND [ARG]...' >&2
+    exit 2
+fi
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+# The environment of the service manager can hold variables of an old shell,
+# for example a WLR_ENV_PATH of a removed worktree, which env.bash keeps. So
+# start from a clean environment with only these variables.
+keep=(HOME USER LOGNAME LANG LC_ALL TMPDIR XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS TMUX_TMPDIR)
+clean_env=(PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin WLR_ENV_PATH="$repo" WLR_ENV_ONLY=1)
+for name in "${keep[@]}"; do
+    if [ -n "${!name:-}" ]; then
+        clean_env+=("$name=${!name}")
+    fi
+done
+
+# launchd starts agents in /.
+cd "$HOME"
+
+# env.bash adds the Nix profile only if nix is on the PATH, so set up Nix
+# first. env.bash does not run under set -eu, so source it in a new shell.
+# shellcheck disable=SC2016 # expanded by the inner shell
+exec env -i "${clean_env[@]}" "$BASH" --noprofile --norc -c '
+    for profile in \
+        /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh \
+        "$HOME/.nix-profile/etc/profile.d/nix.sh"; do
+        if [ -r "$profile" ]; then
+            . "$profile"
+            break
+        fi
+    done
+    . "$1/env.bash" </dev/null >/dev/null 2>&1
+    unset WLR_ENV_ONLY
+    shift
+    exec "$@"
+' _ "$repo" "$@"
