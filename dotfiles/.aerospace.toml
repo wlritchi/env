@@ -57,6 +57,8 @@ PATH = '~/.nix-profile/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:$
 alt-space = 'exec-and-forget ~/.wlrenv/bin/aerospace/wlr-aerospace-rotate-layout'
 alt-shift-enter = 'exec-and-forget open -na ~/.nix-profile/Applications/Ghostty.app --args --working-directory=$HOME'
 alt-backtick = 'exec-and-forget open -na ~/.nix-profile/Applications/Ghostty.app --args -e ~/.nix-profile/bin/k9s'
+# A new Hyperspace session (see the script for its environment).
+ctrl-alt-shift-enter = 'exec-and-forget open -na ~/.nix-profile/Applications/Ghostty.app --args --working-directory=$HOME -e ~/.nix-profile/bin/bash ~/.wlrenv/bin/aerospace/wlr-aerospace-hyperspace'
 
 alt-j = 'focus left --boundaries-action wrap-around-the-workspace'
 alt-k = 'focus right --boundaries-action wrap-around-the-workspace'

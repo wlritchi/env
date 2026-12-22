@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Start a new Hyperspace session and attach to it, for an AeroSpace key binding:
+#
+#   open -na Ghostty.app --args -e ~/.nix-profile/bin/bash ~/.wlrenv/bin/aerospace/wlr-aerospace-hyperspace
+#
+# Ghostty started by `open` has the launchd environment, not the login-shell environment.
+# Hyperspace offers only the harnesses that it finds on PATH. A Claude Code daemon that Hyperspace
+# starts keeps the environment of its parent. So load the login environment first. WLR_ENV_ONLY
+# stops env.bash before it starts tmux or xonsh.
+#
+# Dependencies: hyperspace, wlr-fwd
+
+# Set -u only after sourcing: env.bash and /etc/profile do not expect it.
+# shellcheck disable=SC1091
+[ -r /etc/profile ] && . /etc/profile
+# The sourced env.bash reads this variable.
+# shellcheck disable=SC2034
+WLR_ENV_ONLY=1
+# shellcheck source=../../env.bash
+. "$HOME/.wlrenv/env.bash"
+unset WLR_ENV_ONLY
+set -euo pipefail
+
+exec wlr-fwd local-terminal hyperspace attach --new

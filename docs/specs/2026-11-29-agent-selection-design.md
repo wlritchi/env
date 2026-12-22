@@ -78,10 +78,18 @@ a Claude Code job, or a `BatchMode` command that polls a machine thus does not m
 Such a command uses the forwarded agent of its own connection, because it runs in a plain ssh
 shell (see "Commit hook" and `wlr-fwd kind`).
 
+A local terminal outside tmux selects nothing by itself: only tmux hooks and `sshx` sessions
+select. A command in such a terminal can run as `wlr-fwd local-terminal COMMAND [ARG]...`, as the
+niri and AeroSpace key bindings for `hyperspace attach --new` do. `local-terminal` registers its
+own PID as a session, with the terminal in `WLR_FWD_TTY` (not `SSH_TTY`, which makes a client
+remote), and then runs the command in its place. So the session is local, its watcher selects it
+on input, and it ends with the command. In tmux, in an ssh shell, or without a terminal,
+`local-terminal` only runs the command.
+
 `wlr-fwd session-start` also starts a watcher for the session. Every few seconds (`WLR_FWD_WATCH_INTERVAL`, default 3), the watcher:
 
-- Selects the session when its terminal (`SSH_TTY`) had new input and another connection is
-  selected. The access time of a terminal is the time of its last input, as `w` shows it. Output
+- Selects the session when its terminal (`SSH_TTY` or `WLR_FWD_TTY`) had new input and another
+  connection is selected. The access time of a terminal is the time of its last input, as `w` shows it. Output
   does not change it. Linux updates it at most every 8 seconds.
 - Selects a held client (see below) that had input after its hold.
 - Removes the session and selects again when the session process has ended without

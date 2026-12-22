@@ -662,6 +662,89 @@ def test_session_input_selects_it_again(env: dict[str, str], sockets: Sockets) -
         os.close(follower)
 
 
+def local_terminal(
+    follower: int, *command: str, extra: dict[str, str] | None = None
+) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(  # noqa: S603
+        [str(FWD), "local-terminal", *command],
+        env={**os.environ, **(extra or {})},
+        stdin=follower,
+        stdout=follower,
+        stderr=follower,
+        start_new_session=True,
+    )
+
+
+def test_local_terminal_is_selected_on_input(
+    env: dict[str, str], sockets: Sockets
+) -> None:
+    remote_agent = sockets.make("remote-agent")
+    leader, follower = pty.openpty()
+    tty = os.ttyname(follower)
+    terminal = local_terminal(follower, "sleep", "60")
+    remote = subprocess.Popen(["sleep", "60"])  # noqa: S607
+    try:
+        # The command runs in place of wlr-fwd, so the session is the command.
+        wait_for(lambda: (Path(env["WLR_FWD_DIR"]) / "selected").exists())
+        assert selected(env) == str(terminal.pid)
+        assert state(env, "ssh-agent.sock") == env["WLR_FWD_LOCAL_SSH"]
+        registration = Path(env["WLR_FWD_DIR"]) / f"sessions/{terminal.pid}.env"
+        assert f"WLR_FWD_TTY={tty}\0" in registration.read_text()
+
+        start_session(remote.pid, remote_agent)
+        assert state(env, "ssh-agent.sock") == str(remote_agent)
+
+        future = time.time() + 30
+        os.utime(tty, (future, os.stat(tty).st_mtime))
+        wait_for(lambda: selected(env) == str(terminal.pid))
+        assert state(env, "ssh-agent.sock") == env["WLR_FWD_LOCAL_SSH"]
+        assert fwd("kind", extra={"TMUX": "x"}) == "local"
+
+        terminal.kill()
+        terminal.wait()
+        wait_for(lambda: not registration.exists())
+    finally:
+        for process in (terminal, remote):
+            process.kill()
+            process.wait()
+        os.close(leader)
+        os.close(follower)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"TMUX": "x"}, {"SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22", "SSH_TTY": TTY}],
+    ids=["tmux", "ssh"],
+)
+def test_local_terminal_in_tmux_or_ssh_only_runs_the_command(
+    env: dict[str, str], extra: dict[str, str], tmp_path: Path
+) -> None:
+    leader, follower = pty.openpty()
+    ran = tmp_path / "ran"
+    try:
+        terminal = local_terminal(follower, "touch", str(ran), extra=extra)
+        assert terminal.wait(timeout=10) == 0
+        assert ran.exists()
+        assert not list((Path(env["WLR_FWD_DIR"]) / "sessions").glob("*"))
+    finally:
+        os.close(leader)
+        os.close(follower)
+
+
+def test_local_terminal_without_terminal_only_runs_the_command(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    ran = tmp_path / "ran"
+    subprocess.run(  # noqa: S603
+        [str(FWD), "local-terminal", "touch", str(ran)],
+        stdin=subprocess.DEVNULL,
+        check=True,
+        capture_output=True,
+    )
+    assert ran.exists()
+    assert not (Path(env["WLR_FWD_DIR"]) / "selected").exists()
+
+
 def test_session_end_prefers_a_session_from_the_same_address(
     env: dict[str, str], sockets: Sockets
 ) -> None:

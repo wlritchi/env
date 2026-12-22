@@ -16,10 +16,14 @@ set -euo pipefail
 #                                    selected
 #   wlr-fwd register PID             record the environment of the caller for tmux client PID
 #   wlr-fwd session-start PID        register a plain sshx session, select it, and start its
-#                                    watcher; a session without a terminal (SSH_TTY) is not
-#                                    registered
+#                                    watcher; a session without a terminal (SSH_TTY, or
+#                                    WLR_FWD_TTY for local-terminal) is not registered
 #   wlr-fwd session-end PID          remove a plain sshx session, and select again if it was
 #                                    selected
+#   wlr-fwd local-terminal COMMAND [ARG]...
+#                                    register this local terminal (not in tmux or ssh) as a
+#                                    session, select it, start its watcher, and run COMMAND in
+#                                    place of this process; elsewhere only run COMMAND
 #   wlr-fwd session-watch PID        (the watcher) select session PID when its terminal gets
 #                                    input, select a held client that gets input, and remove
 #                                    PID when it ends
@@ -361,12 +365,21 @@ connection_of() {
     done
 }
 
+# Print the terminal of a session: SSH_TTY for an sshx session, WLR_FWD_TTY for a local terminal.
+# A local terminal does not use SSH_TTY, because that variable makes a client remote.
+session_tty() {
+    local tty
+    tty="$(registered_value "$1" SSH_TTY)"
+    [ -n "$tty" ] || tty="$(registered_value "$1" WLR_FWD_TTY)"
+    printf '%s\n' "$tty"
+}
+
 # The activity time of a session is the last input on its terminal, or its start if that is
 # later or it has no terminal.
 session_activity() {
     local file="$1" activity tty input
     activity="$(mtime "$file")"
-    tty="$(registered_value "$file" SSH_TTY)"
+    tty="$(session_tty "$file")"
     if [ -n "$tty" ] && [ -c "$tty" ] && input="$(atime "$tty")" && [ "$input" -gt "$activity" ]; then
         activity="$input"
     fi
@@ -394,8 +407,8 @@ remove_session() {
 write_registration() {
     local file="$1" name
     {
-        for name in SSH_CONNECTION SSH_CLIENT SSH_TTY SSH_AUTH_SOCK WLR_FWD_GPG_SOCK WLR_FWD_KIND \
-            WLR_FWD_IDENTITIES WLR_FWD_ORIGIN; do
+        for name in SSH_CONNECTION SSH_CLIENT SSH_TTY WLR_FWD_TTY SSH_AUTH_SOCK WLR_FWD_GPG_SOCK \
+            WLR_FWD_KIND WLR_FWD_IDENTITIES WLR_FWD_ORIGIN; do
             if [ -n "${!name:-}" ]; then
                 printf '%s=%s\0' "$name" "${!name}"
             fi
@@ -753,7 +766,7 @@ cmd_session_watch() {
     local pid="$1" interval="${WLR_FWD_WATCH_INTERVAL:-3}" file tty last='' now selected
     file="$dir/sessions/$pid.env"
     [ -f "$file" ] || return 0
-    tty="$(registered_value "$file" SSH_TTY)"
+    tty="$(session_tty "$file")"
     if [ -n "$tty" ] && [ -c "$tty" ]; then
         last="$(atime "$tty")"
     else
@@ -900,6 +913,22 @@ cmd_gpg_forward_socket() {
     fi
 }
 
+# A local terminal outside tmux is not a tmux client, so input there does not select this
+# machine. Register it as a session, as sshx does for a plain ssh shell, so that its watcher
+# selects it on input. In tmux or in an ssh shell, a client or session already covers the
+# terminal.
+cmd_local_terminal() {
+    local tty
+    if [ $# -eq 0 ]; then
+        echo "wlr-fwd: local-terminal needs a command" >&2
+        exit 2
+    fi
+    if [ -z "${TMUX:-}" ] && [ -z "$caller_connection" ] && tty="$(tty 2>/dev/null)"; then
+        WLR_FWD_TTY="$tty" "$self" session-start "$$" || true
+    fi
+    exec "$@"
+}
+
 cmd_tmux_setup() {
     local socket='' name session
     if [ "${1:-}" = --socket ]; then
@@ -993,7 +1022,8 @@ case "$command" in
         # A session without a terminal runs a command, for example a script or a job that polls
         # this machine. It shows nothing about where the user is, so it does not take part in the
         # selection. Its command uses the agents of its own connection (caller_is_plain_ssh).
-        [ -n "${SSH_TTY:-}" ] || exit 0
+        # local-terminal gives the terminal of a local session as WLR_FWD_TTY.
+        [ -n "${SSH_TTY:-}" ] || [ -n "${WLR_FWD_TTY:-}" ] || exit 0
         ensure_dir
         link_ssh_dir
         write_registration "$dir/sessions/$1.env"
@@ -1006,6 +1036,9 @@ case "$command" in
         ;;
     session-watch)
         cmd_session_watch "$1"
+        ;;
+    local-terminal)
+        cmd_local_terminal "$@"
         ;;
     release-held)
         ensure_dir
