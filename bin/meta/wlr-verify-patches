@@ -22,7 +22,9 @@ set -euo pipefail
 # a file whose base comes from the private overlay is inert and only warned
 # about, because the overlay shadows the public base.
 
-WLR_ENV_PATH="${WLR_ENV_PATH:-$(cd "$(dirname "$0")/../.." && pwd)}"
+# Check the checkout that holds this script, not the one in the environment:
+# as a pre-commit hook in a worktree, WLR_ENV_PATH names the main checkout.
+WLR_ENV_PATH="$(cd "$(dirname "$0")/../.." && pwd)"
 export WLR_ENV_PATH
 PATH="$WLR_ENV_PATH/bin/early:$PATH"
 SYNC="$WLR_ENV_PATH/bin/meta/wlr-sync-dotfiles"

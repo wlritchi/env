@@ -1,5 +1,5 @@
 diff --git a/dotfiles/.config/niri/config.kdl b/dotfiles/.config/niri/config.kdl
-index 35ac843..192ea9e 100644
+index eb631b7..ff258bb 100644
 --- a/dotfiles/.config/niri/config.kdl
 +++ b/dotfiles/.config/niri/config.kdl
 @@ -18,10 +18,13 @@ input {
@@ -18,7 +18,7 @@ index 35ac843..192ea9e 100644
      }
  
      // Next sections include libinput settings.
-@@ -98,6 +101,28 @@ output "Apple Computer Inc Color LCD Unknown" {
+@@ -100,6 +103,28 @@ output "Apple Computer Inc Color LCD Unknown" {
      background-color "#181926"  // crust
  }
  
@@ -47,12 +47,15 @@ index 35ac843..192ea9e 100644
  output "Acer Technologies XZ242Q Unknown" {
      off
      mode "1920x1080"
-@@ -329,17 +354,17 @@ binds {
+@@ -331,19 +356,19 @@ binds {
      Mod+Shift+Slash { show-hotkey-overlay; }
  
      // Suggested binds for running programs: terminal, app launcher, screen locker.
 -    Alt+Shift+Return { spawn "alacritty"; }
 +    Alt+Shift+Return { spawn "foot"; }
+     // A new Hyperspace session. wlr-fwd selects this machine on input in the window.
+-    Ctrl+Alt+Shift+Return { spawn "alacritty" "-e" "wlr-fwd" "local-terminal" "codex-voice-shim" "hyperspace" "attach" "--new"; }
++    Ctrl+Alt+Shift+Return { spawn "foot" "-e" "wlr-fwd" "local-terminal" "codex-voice-shim" "hyperspace" "attach" "--new"; }
      Alt+P { spawn "fuzzel"; }
      Alt+Shift+P { spawn "yubikey-oath-dmenu" "--type" "--menu-cmd" "fuzzel -dp 'TOTP >'"; }
      Super+Alt+L { spawn "swaylock"; }
@@ -69,7 +72,7 @@ index 35ac843..192ea9e 100644
  
      // You can also use a shell. Do this if you need pipes, multiple commands, etc.
      // Note: the entire command goes as a single argument in the end.
-@@ -598,7 +623,7 @@ binds {
+@@ -640,7 +665,7 @@ binds {
      Ctrl+Shift+XF86Launch8 { fullscreen-window; }        // F17 = fullscreen
      Ctrl+Shift+XF86Launch9 { toggle-window-floating; }   // F18 = float
      Ctrl+Shift+F19 { close-window; }                     // F19 = close
@@ -78,7 +81,7 @@ index 35ac843..192ea9e 100644
      Ctrl+Shift+XF86TouchpadToggle { maximize-column; }   // F21 = zoom
  
      // --- One-shot: Workspace scope (Ctrl+Shift+Alt base) ---
-@@ -637,7 +662,9 @@ binds {
+@@ -679,7 +704,9 @@ binds {
  }
  
  environment {
