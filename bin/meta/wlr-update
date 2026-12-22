@@ -241,20 +241,27 @@ update_repo() {
         return 1
     fi
 
-    if ! git -C "$repo_path" fetch "$update_remote"; then
+    # Fetch into a holding ref. The remote-tracking branch moves only after
+    # the signature check, because agents start worktrees from it.
+    # --refmap= stops git from also moving refs/remotes/$update_remote/main.
+    local holding_ref="refs/wlr-update/$update_remote/main"
+    local tracking_ref="refs/remotes/$update_remote/main"
+    if ! git -C "$repo_path" fetch --refmap= --no-write-fetch-head "$update_remote" "+refs/heads/main:$holding_ref"; then
         fail "$repo_name: fetch from $remote_url failed"
         return 1
     fi
     local local_commit remote_commit
     local_commit="$(git -C "$repo_path" rev-parse HEAD)"
-    remote_commit="$(git -C "$repo_path" rev-parse "$update_remote/main")"
+    remote_commit="$(git -C "$repo_path" rev-parse "$holding_ref")"
 
     # If nothing to do, exit early
     if [ "$local_commit" == "$remote_commit" ]; then
+        git -C "$repo_path" update-ref "$tracking_ref" "$remote_commit"
         wlr-good "$repo_name: no new changes"
         return 1
     fi
     if git -C "$repo_path" merge-base --is-ancestor "$remote_commit" "$local_commit"; then
+        git -C "$repo_path" update-ref "$tracking_ref" "$remote_commit"
         wlr-good "$repo_name: ahead of upstream, nothing to pull"
         return 1
     fi
@@ -274,6 +281,7 @@ update_repo() {
         fail "$repo_name: update failed, bad signature"
         return 1
     fi
+    git -C "$repo_path" update-ref "$tracking_ref" "$remote_commit"
 
     if git -C "$repo_path" merge-base --is-ancestor "$local_commit" "$remote_commit"; then
         if ! git -C "$repo_path" merge --ff-only "$remote_commit"; then

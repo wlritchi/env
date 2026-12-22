@@ -231,6 +231,21 @@ def test_early_update_verifies_without_signing_wrapper(
     )
     expected_commit = incoming_commit if signature == 'trusted' else original_commit
     assert run(['git', '-C', str(target), 'rev-parse', 'HEAD'], env) == expected_commit
+    # Agents start worktrees from origin/main, so no remote-tracking branch
+    # can move to a commit without a trusted signature. (The insteadOf rule
+    # makes wlr-update fetch the public repo with a remote named updates.)
+    tracking = run(
+        [
+            'git',
+            '-C',
+            str(target),
+            'for-each-ref',
+            '--format=%(objectname)',
+            'refs/remotes/*/main',
+        ],
+        env,
+    ).split()
+    assert (incoming_commit in tracking) == (signature == 'trusted')
     assert result.returncode == (0 if signature == 'trusted' else 1), result.stderr
     if signature != 'trusted':
         assert 'bad signature' in result.stderr + result.stdout
