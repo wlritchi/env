@@ -16,6 +16,7 @@ window-padding-y = 2
 # Behavior
 confirm-close-surface = false
 copy-on-select = clipboard
+middle-click-action = clipboard-paste
 quit-after-last-window-closed = true
 
 # Moonlander firmware sends Ctrl as right Cmd on macOS. This file (macOS only)
