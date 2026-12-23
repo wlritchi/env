@@ -9,6 +9,7 @@ import subprocess
 import sys
 import termios
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -781,16 +782,57 @@ def read_until(master: int, marker: bytes, timeout: float = 20) -> bytes:
     return output
 
 
+@pytest.fixture
+def agent(signing: Path, tmp_path: Path) -> Iterator[Path]:
+    """Start an ssh-agent with the key, behind the wlr-fwd links, and use the real ssh-add."""
+    (signing / "tools" / "ssh-add").unlink()
+    socket = tmp_path / "agent.sock"
+    process = subprocess.Popen(  # noqa: S603
+        ["ssh-agent", "-D", "-a", str(socket)],  # noqa: S607
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not socket.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        links = tmp_path / "wlr-fwd"
+        links.mkdir(exist_ok=True)
+        # With all three links, wlr-fwd ensure does not select again.
+        for name in ("ssh-agent.sock", "ssh-agent-fwd.sock", "gpg-agent.sock"):
+            (links / name).symlink_to(socket)
+        subprocess.run(  # noqa: S603
+            ["ssh-add", "-q", str(signing / "key")],  # noqa: S607
+            env={**os.environ, "SSH_AUTH_SOCK": str(socket)},
+            check=True,
+            capture_output=True,
+        )
+        yield links / "ssh-agent.sock"
+    finally:
+        process.kill()
+        process.wait()
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="needs Linux pseudo-terminals")
-@pytest.mark.parametrize("visible", [False, True])
+@pytest.mark.parametrize("case", ["visible", "hidden-agent", "hidden-key-file"])
 def test_remote_signing_on_terminal(
-    signing: Path, tmp_path: Path, visible: bool
+    signing: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    case: str,
 ) -> None:
-    (tmp_path / "wlr-fwd").mkdir()
+    if case == "hidden-agent":
+        monkeypatch.setenv("SSH_AUTH_SOCK", str(request.getfixturevalue("agent")))
+    else:
+        (tmp_path / "wlr-fwd").mkdir()
+        monkeypatch.setenv("SSH_AUTH_SOCK", str(tmp_path / "wlr-fwd/ssh-agent.sock"))
     (tmp_path / "wlr-fwd" / "kind").write_text("remote\n")
     payload = commit_payload(signing)
     (signing / "payload").write_bytes(payload)
     args = ["-Y", "sign", "-n", "git", "-f", "key", "payload"]
+    visible = case == "visible"
     process, master, slave = sign_on_terminal(
         signing, args, "SSH_TTY" if visible else None
     )
@@ -805,10 +847,16 @@ def test_remote_signing_on_terminal(
         process.kill()
         os.close(master)
         os.close(slave)
-    assert process.returncode == 0, err
-    verify(signing, payload, (signing / "payload.sig").read_bytes())
-    assert (b"no terminal that the user sees" in err) is not visible
     assert not (signing / "prompt.json").exists()
+    assert (b"no terminal that the user sees" in err) is not visible
+    if case == "hidden-key-file":
+        # Without a confirmation here, a key file must not sign in place of the agent.
+        assert process.returncode == 1, err
+        assert b"would sign without confirmation" in err
+        assert not (signing / "payload.sig").exists()
+    else:
+        assert process.returncode == 0, err
+        verify(signing, payload, (signing / "payload.sig").read_bytes())
 
 
 def test_stale_agent_link(
@@ -854,3 +902,61 @@ def test_remote_stale_agent_names_the_link(
     err = capsys.readouterr().err
     assert "SSH_AUTH_SOCK is /run/user/1000/ssh-agent" in err
     assert "SSH_AUTH_SOCK=/run/wlr-fwd/ssh-agent.sock" in err
+
+
+@pytest.mark.parametrize(
+    "case", ["in-agent", "key-file", "stale-agent", "missing", "unreadable"]
+)
+def test_delegated_signing_needs_the_forwarding_agent(
+    wrapper: ModuleType,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+) -> None:
+    public = tmp_path / "id_ed25519.pub"
+    if case != "missing":
+        public.write_text("ssh-ed25519 AAAA test\n")
+    # A key file that could sign without the agent.
+    (tmp_path / "id_ed25519").write_text("private\n")
+    mocker.patch.object(
+        wrapper,
+        "stale_agent_link",
+        return_value="/run/wlr-fwd/ssh-agent.sock" if case == "stale-agent" else None,
+    )
+    listing = b"256 SHA256:test test (ED25519)\n"
+    capture = mocker.patch.object(
+        wrapper,
+        "capture",
+        side_effect=[
+            subprocess.CompletedProcess([], 1 if case == "unreadable" else 0, listing),
+            subprocess.CompletedProcess([], 0 if case == "in-agent" else 1, listing),
+        ],
+    )
+    run = mocker.patch.object(wrapper.subprocess, "run")
+    assert wrapper.load_key(str(public), "remote", True) is (case == "in-agent")
+    run.assert_not_called()
+    if case in {"stale-agent", "missing"}:
+        capture.assert_not_called()
+    err = capsys.readouterr().err
+    if case == "key-file":
+        assert "would sign without confirmation" in err
+    elif case == "stale-agent":
+        assert "SSH_AUTH_SOCK=/run/wlr-fwd/ssh-agent.sock" in err
+    elif case != "in-agent":
+        assert "refusing to sign without confirmation" in err
+
+
+def test_delegated_signing_without_key_refuses(
+    wrapper: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+) -> None:
+    monkeypatch.setattr(sys, "argv", [str(WRAPPER), "-Y", "sign", "-n", "git", "-"])
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"payload")))
+    mocker.patch.object(wrapper, "description", return_value="payload description")
+    mocker.patch.object(wrapper, "selection_kind", return_value="remote")
+    mocker.patch.object(wrapper, "terminal_owner", return_value="other")
+    run = mocker.patch.object(wrapper.subprocess, "run")
+    assert wrapper.main() == 1
+    run.assert_not_called()

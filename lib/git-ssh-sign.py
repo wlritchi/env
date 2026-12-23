@@ -306,21 +306,58 @@ def stale_agent_link() -> str | None:
     return None if current and os.path.normpath(current) == link else link
 
 
-def load_key(keyfile: str, kind: str) -> bool:
-    """Make sure that the agent has the key. Return False if signing cannot work."""
+def stale_agent_message(link: str) -> str:
+    # The process did not get the link, for example from a stale service environment, so the
+    # request does not go to the machine that the user is at.
+    return (
+        f"SSH_AUTH_SOCK is {os.environ.get('SSH_AUTH_SOCK', '(unset)')}, not the "
+        f"wlr-fwd link {link}; run the command with SSH_AUTH_SOCK={link}"
+    )
+
+
+def load_key(keyfile: str, kind: str, delegated: bool = False) -> bool:
+    """Make sure that the agent has the key. Return False if signing cannot work.
+
+    If `delegated`, the user did not confirm here, and only the confirmation of the forwarding
+    agent protects the key. Then only that agent may sign: no key file, and no other agent.
+    """
     public = Path(keyfile)
     if public.suffix != ".pub" and Path(f"{public}.pub").is_file():
         public = Path(f"{public}.pub")
     private = public.with_suffix("") if public.suffix == ".pub" else public
+    if delegated and (link := stale_agent_link()):
+        print(
+            f"wlr-git-ssh-sign: refusing to sign without confirmation: {stale_agent_message(link)}",
+            file=sys.stderr,
+        )
+        return False
     if not public.is_file():
-        return True
+        if delegated:
+            print(
+                f"wlr-git-ssh-sign: refusing to sign without confirmation: no key file {public}",
+                file=sys.stderr,
+            )
+        return not delegated
     fingerprint = capture(["ssh-keygen", "-lf", str(public)])
     parts = fingerprint.stdout.split()
     if fingerprint.returncode or len(parts) < 2:
-        return True
+        if delegated:
+            print(
+                f"wlr-git-ssh-sign: refusing to sign without confirmation: cannot read {public}",
+                file=sys.stderr,
+            )
+        return not delegated
     keys = capture(["ssh-add", "-l"])
     if keys.returncode == 0 and parts[1] in keys.stdout.split():
         return True
+    if delegated:
+        print(
+            f"wlr-git-ssh-sign: cannot sign with {public}: the forwarded agent does not have this "
+            "key, and a key file here would sign without confirmation; on your machine, run "
+            "wlr-ssh-add",
+            file=sys.stderr,
+        )
+        return False
     if kind != "local":
         # For a remote client, an identity slot has no private key file, so only the agent can
         # sign. With a hardware key file, ssh-keygen would use the hardware key of this machine,
@@ -332,12 +369,7 @@ def load_key(keyfile: str, kind: str) -> bool:
             if kind == "none":
                 where = "no agent is forwarded (for example over mosh)"
             elif link:
-                # The process did not get the link, for example from a stale service
-                # environment, so the request does not go to the machine that the user is at.
-                where = (
-                    f"SSH_AUTH_SOCK is {os.environ.get('SSH_AUTH_SOCK', '(unset)')}, not the "
-                    f"wlr-fwd link {link}; run the command with SSH_AUTH_SOCK={link}"
-                )
+                where = stale_agent_message(link)
             else:
                 where = "the forwarded agent does not have this key; on your machine, run wlr-ssh-add"
             print(
@@ -373,6 +405,8 @@ def main() -> int:
     ]
     stdin_payload: bytes | None = None
     kind = selection_kind()
+    # The same condition as in confirm(), which then skips its own dialog.
+    delegated = kind == "remote" and terminal_owner() != "user"
     with tempfile.TemporaryDirectory(prefix="git-sign-") as directory:
         snapshots: list[str] = []
         for index, filename in enumerate(files or ["-"]):
@@ -395,8 +429,14 @@ def main() -> int:
         if keyfile := values.get("-f"):
             # Make the identity slots that user.signingKey names, if nothing has made them yet.
             capture([str(SSH_BIN / "wlr-fwd"), "ensure"])
-            if not load_key(keyfile, kind):
+            if not load_key(keyfile, kind, delegated):
                 return 1
+        elif delegated:
+            print(
+                "wlr-git-ssh-sign: refusing to sign without confirmation: no key (-f)",
+                file=sys.stderr,
+            )
+            return 1
         return subprocess.run(  # noqa: S603
             ["ssh-keygen", *forwarded, *snapshots],  # noqa: S607
             input=stdin_payload,
