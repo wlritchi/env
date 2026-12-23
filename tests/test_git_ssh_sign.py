@@ -5,6 +5,7 @@ import io
 import json
 import os
 import select
+import shutil
 import socket
 import subprocess
 import sys
@@ -789,8 +790,15 @@ def agent(signing: Path, tmp_path: Path) -> Iterator[Path]:
     """Start an empty ssh-agent behind the wlr-fwd links, and use the real ssh-add."""
     (signing / "tools" / "ssh-add").unlink()
     socket = tmp_path / "agent.sock"
+    # The signer accepts only an agent that sshd serves, and the kernel names a process after
+    # the file that it runs.
+    renamed = tmp_path / "bin" / "sshd-session"
+    renamed.parent.mkdir()
+    agent_program = shutil.which("ssh-agent")
+    assert agent_program
+    renamed.symlink_to(agent_program)
     process = subprocess.Popen(  # noqa: S603
-        ["ssh-agent", "-D", "-a", str(socket)],  # noqa: S607
+        [str(renamed), "-D", "-a", str(socket)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -959,6 +967,7 @@ def agent_socket(tmp_path: Path) -> Iterator[Path]:
     path = tmp_path / "agent.sock"
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(str(path))
+        server.listen()
         yield path
 
 
@@ -976,6 +985,7 @@ def agent_socket(tmp_path: Path) -> Iterator[Path]:
 def test_delegated_agent(
     wrapper: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
     tmp_path: Path,
     agent_socket: Path,
     capsys: pytest.CaptureFixture[str],
@@ -990,10 +1000,12 @@ def test_delegated_agent(
     link.symlink_to(tmp_path / "gone.sock" if case == "missing" else agent_socket)
     monkeypatch.setenv("SSH_AUTH_SOCK", str(link))
     monkeypatch.setenv("TMUX", "tmux-test,1,0")
-    if case == "local-agent":
-        # The link of a local selection, if the selection changed after confirm().
-        monkeypatch.setenv("WLR_FWD_LOCAL_SSH", str(agent_socket))
-    elif case == "stale":
+    peer = mocker.patch.object(
+        wrapper,
+        "socket_peer",
+        return_value="ssh-agent" if case == "local-agent" else "sshd-session",
+    )
+    if case == "stale":
         monkeypatch.setenv("SSH_AUTH_SOCK", "/run/user/1000/ssh-agent")
     elif case == "plain-unset":
         monkeypatch.delenv("TMUX")
@@ -1004,11 +1016,12 @@ def test_delegated_agent(
     if case == "forwarded":
         assert result == str(agent_socket)
         assert err == ""
+        peer.assert_called_once_with(str(agent_socket))
         return
     assert result is None
     assert "refusing to sign without confirmation" in err
     expected = {
-        "local-agent": "is the local agent of this machine",
+        "local-agent": "served by ssh-agent, not by sshd",
         "stale": f"SSH_AUTH_SOCK={link}",
         "missing": f"no agent at {link}",
         "selection-changed": "the selected machine changed",
@@ -1030,3 +1043,13 @@ def test_delegated_signing_without_key_refuses(
     run = mocker.patch.object(wrapper.subprocess, "run")
     assert wrapper.main() == 1
     run.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
+def test_socket_peer_names_the_listening_process(
+    wrapper: ModuleType, agent_socket: Path, tmp_path: Path
+) -> None:
+    assert wrapper.socket_peer(str(agent_socket)) == (
+        Path("/proc/self/comm").read_text().strip()
+    )
+    assert wrapper.socket_peer(str(tmp_path / "missing.sock")) is None

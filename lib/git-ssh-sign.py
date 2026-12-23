@@ -12,7 +12,9 @@
 import getopt
 import os
 import re
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -330,13 +332,50 @@ def refuse_unconfirmed(reason: str) -> None:
     )
 
 
+# The process that listens on the socket of an agent that ssh forwards.
+FORWARDING_PROCESSES = {"sshd", "sshd-session"}
+
+
+def socket_peer(path: str) -> str | None:
+    """Return the program name of the process that listens on a Unix socket, or None.
+
+    The kernel gives the peer, so a link or a file name cannot hide another agent.
+    """
+    try:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(2)
+            client.connect(path)
+            if sys.platform == "linux":
+                pid, uid, _ = struct.unpack(
+                    "3i",
+                    client.getsockopt(
+                        socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
+                    ),
+                )
+                if uid != os.getuid():
+                    return None
+                return Path(f"/proc/{pid}/comm").read_text().strip()
+            if sys.platform == "darwin":
+                # SOL_LOCAL and LOCAL_PEERPID from <sys/un.h>.
+                pid = client.getsockopt(0, 0x002)
+            else:
+                return None
+    except OSError:
+        return None
+    result = capture(["ps", "-o", "comm=", "-p", str(pid)])
+    name = result.stdout.decode("utf-8", errors="replace").strip()
+    return os.path.basename(name) if result.returncode == 0 and name else None
+
+
 def delegated_agent() -> str | None:
     """Return the socket of the forwarding agent that signs for a user at another machine.
 
     Without the dialog of this hook, only the confirmation of that agent protects the key. So
-    return None, with a message, unless the socket is known and is not the local agent, which
-    signs without a confirmation. The caller uses the returned path, not the link, so that a
-    later change of the selection cannot move the request to another agent.
+    return None, with a message, unless sshd serves the socket, that is, unless ssh forwards
+    the agent. A local agent signs without a confirmation. The caller uses the returned path, not
+    the link, so that a later change of the selection cannot move the request to another agent.
+    The machine of the user must forward an agent that confirms each use (sshx forwards
+    ssh-agent-fwd); this machine cannot check that.
     """
     current = os.environ.get("SSH_AUTH_SOCK", "")
     if plain_ssh_shell():
@@ -354,27 +393,26 @@ def delegated_agent() -> str | None:
         if not current or os.path.normpath(current) != os.path.normpath(path):
             refuse_unconfirmed(stale_agent_message(path))
             return None
-    socket = os.path.realpath(path)
+    resolved = os.path.realpath(path)
     try:
-        is_socket = stat.S_ISSOCK(os.stat(socket).st_mode)
+        is_socket = stat.S_ISSOCK(os.stat(resolved).st_mode)
     except OSError:
         is_socket = False
     if not is_socket:
         refuse_unconfirmed(f"no agent at {path}")
         return None
-    local = capture([str(SSH_BIN / "wlr-fwd"), "local-socket", "ssh"])
-    local_path = local.stdout.decode("utf-8", errors="replace").strip()
-    if local.returncode or not local_path:
-        refuse_unconfirmed("wlr-fwd local-socket failed")
-        return None
-    if os.path.realpath(local_path) == socket:
-        refuse_unconfirmed(f"{path} is the local agent of this machine")
+    peer = socket_peer(resolved)
+    if peer not in FORWARDING_PROCESSES:
+        refuse_unconfirmed(
+            f"{path} is not an agent that ssh forwards "
+            f"(the socket is served by {peer or 'an unknown process'}, not by sshd)"
+        )
         return None
     # The selection can change while this runs, so check it after the link was resolved.
     if selection_kind() != "remote":
         refuse_unconfirmed("the selected machine changed")
         return None
-    return socket
+    return resolved
 
 
 def load_key(keyfile: str, kind: str, agent: str | None = None) -> bool:
