@@ -30,6 +30,7 @@ let
 
   environment = {
     WLR_HYPERSPACE = cfg.executable;
+    WLR_FWD = "${config.home.homeDirectory}/.wlrenv/bin/ssh/wlr-fwd";
   }
   // lib.optionalAttrs (cfg.environmentFile != null) {
     WLR_HYPERSPACE_ENV_FILE = cfg.environmentFile;

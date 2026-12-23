@@ -9,6 +9,9 @@
 # Environment:
 #   WLR_HYPERSPACE
 #       Path to the hyperspace client.
+#   WLR_FWD
+#       Optional. Path to bin/ssh/wlr-fwd. With it, the sessions use the
+#       wlr-fwd agent links.
 #   WLR_HYPERSPACE_ENV_FILE
 #       Optional. Bash sources this file with `set -a` before the launcher
 #       starts. If the file does not exist, the launcher starts without it.
@@ -65,6 +68,28 @@ if [[ -n "${WLR_HYPERSPACE_ENV_FILE:-}" ]]; then
         # shellcheck disable=SC1090
         source "$WLR_HYPERSPACE_ENV_FILE"
         set +a
+    fi
+fi
+
+# Point the sessions at the wlr-fwd links, as tmux panes are (wlr-fwd
+# tmux-setup), so that a key request goes to the machine that the user is at.
+# Claude Code sessions also get the links from a SessionStart hook, but agy and
+# Codex have no such hook. The service manager can hold an old SSH_AUTH_SOCK
+# (systemctl --user set-environment overrides environment.d), so do not use
+# the inherited value. This comes after the environment file, so the file
+# cannot replace the links.
+if [[ -n "${WLR_FWD:-}" && -x "$WLR_FWD" ]]; then
+    # wlr-fwd finds its links in TMPDIR on macOS, and launchd does not always
+    # set it. Without it, wlr-fwd would use another directory than the shells.
+    if [[ "$(uname)" == Darwin && -z "${TMPDIR:-}" ]]; then
+        TMPDIR="$(getconf DARWIN_USER_TEMP_DIR)" && export TMPDIR
+    fi
+    if fwd_dir="$("$WLR_FWD" dir)" && "$WLR_FWD" ensure >/dev/null; then
+        export SSH_AUTH_SOCK="${fwd_dir%/}/ssh-agent.sock"
+        export SSH_SK_HELPER="${WLR_FWD%/*}/wlr-sk-helper"
+        unset SSH_AGENT_PID
+    else
+        log "wlr-fwd failed; sessions keep SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-}"
     fi
 fi
 

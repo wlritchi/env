@@ -163,20 +163,70 @@ def selection_kind() -> str:
     return "remote" if remote else "local"
 
 
-def has_terminal() -> bool:
+def controlling_terminal() -> str | None:
+    """Return the device path of the controlling terminal, or None without one."""
     try:
         with open("/dev/tty", encoding="utf-8") as tty:
-            return tty.isatty()
+            if not tty.isatty():
+                return None
+    except OSError:
+        return None
+    result = capture(["ps", "-o", "tty=", "-p", str(os.getpid())])
+    name = result.stdout.decode("utf-8", errors="replace").strip()
+    if result.returncode or not name or name.startswith("?"):
+        return None
+    return name if name.startswith("/") else f"/dev/{name}"
+
+
+def same_device(first: str, second: str) -> bool:
+    try:
+        return os.stat(first).st_rdev == os.stat(second).st_rdev
     except OSError:
         return False
 
 
+def user_terminals() -> list[str]:
+    """Return the terminals that the user sees and types in.
+
+    These are the panes of the tmux server of this process and the terminal of the ssh or
+    local-terminal session (see bin/ssh/wlr-fwd).
+    """
+    terminals = [
+        value for name in ("SSH_TTY", "WLR_FWD_TTY") if (value := os.environ.get(name))
+    ]
+    if socket := os.environ.get("TMUX", "").split(",")[0]:
+        panes = capture(["tmux", "-S", socket, "list-panes", "-a", "-F", "#{pane_tty}"])
+        if panes.returncode == 0:
+            terminals += panes.stdout.decode("utf-8", errors="replace").split()
+    return terminals
+
+
+def terminal_owner() -> str:
+    """Return user, other, or none for the controlling terminal.
+
+    A harness such as agy runs each command on a terminal of its own, which the user does not see
+    and cannot type in. A prompt there waits without a limit, so only a known terminal is "user".
+    """
+    tty = controlling_terminal()
+    if tty is None:
+        return "none"
+    if re.fullmatch(r"/dev/(tty[0-9]+|console)", tty) or any(
+        same_device(tty, terminal) for terminal in user_terminals()
+    ):
+        return "user"
+    return "other"
+
+
 def confirm(text: str, kind: str) -> bool:
-    if kind == "remote" and not has_terminal():
-        # The forwarding agent on the user's machine asks before each use of the key.
+    owner = terminal_owner()
+    if kind == "remote" and owner != "user":
+        # The forwarding agent on the user's machine asks before each use of the key. Git shows
+        # this output only when signing fails.
+        where = "no terminal" if owner == "none" else "no terminal that the user sees"
         print(
-            "wlr-git-ssh-sign: no terminal and the user is at another machine; "
-            "signing without this dialog, the agent of that machine asks instead",
+            f"wlr-git-ssh-sign: {where} and the user is at another machine; "
+            "signing without this dialog, the agent of that machine asks instead\n\n"
+            f"{text}\n",
             file=sys.stderr,
         )
         return True
@@ -227,7 +277,33 @@ end run'''
                     + display(result.stderr.decode("utf-8", errors="replace").strip()),
                     file=sys.stderr,
                 )
+    if owner == "other":
+        print(
+            "wlr-git-ssh-sign: no usable confirmation UI, and the terminal belongs to another "
+            "program (for example an agent harness), where the user cannot answer; "
+            "refusing to sign",
+            file=sys.stderr,
+        )
+        return False
     return terminal_confirmation(text)
+
+
+def stale_agent_link() -> str | None:
+    """Return the wlr-fwd agent link if SSH_AUTH_SOCK should be it but is not, else None.
+
+    A plain ssh shell (not in tmux) uses the agent of its own connection, as `wlr-fwd kind` does.
+    """
+    if not os.environ.get("TMUX") and any(
+        os.environ.get(name) for name in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
+    ):
+        return None
+    result = capture([str(SSH_BIN / "wlr-fwd"), "dir"])
+    directory = result.stdout.decode("utf-8", errors="replace").strip()
+    if result.returncode or not directory:
+        return None
+    link = os.path.join(directory, "ssh-agent.sock")
+    current = os.environ.get("SSH_AUTH_SOCK", "")
+    return None if current and os.path.normpath(current) == link else link
 
 
 def load_key(keyfile: str, kind: str) -> bool:
@@ -252,11 +328,18 @@ def load_key(keyfile: str, kind: str) -> bool:
         if not private.is_file() or (
             parts[-1].startswith(b"(") and b"-SK" in parts[-1]
         ):
-            where = (
-                "no agent is forwarded (for example over mosh)"
-                if kind == "none"
-                else "the forwarded agent does not have this key; on your machine, run wlr-ssh-add"
-            )
+            link = stale_agent_link()
+            if kind == "none":
+                where = "no agent is forwarded (for example over mosh)"
+            elif link:
+                # The process did not get the link, for example from a stale service
+                # environment, so the request does not go to the machine that the user is at.
+                where = (
+                    f"SSH_AUTH_SOCK is {os.environ.get('SSH_AUTH_SOCK', '(unset)')}, not the "
+                    f"wlr-fwd link {link}; run the command with SSH_AUTH_SOCK={link}"
+                )
+            else:
+                where = "the forwarded agent does not have this key; on your machine, run wlr-ssh-add"
             print(
                 f"wlr-git-ssh-sign: cannot sign with {public}: {where}", file=sys.stderr
             )

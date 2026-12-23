@@ -1,10 +1,14 @@
+import fcntl
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import select
 import subprocess
 import sys
+import termios
+import time
 from pathlib import Path
 from types import ModuleType
 
@@ -287,7 +291,7 @@ def test_ssh_bypasses_inherited_gui(
     assert kind == "remote"
     gui = mocker.patch.object(wrapper, "gui_confirmation")
     run = mocker.patch.object(wrapper.subprocess, "run")
-    mocker.patch.object(wrapper, "has_terminal", return_value=True)
+    mocker.patch.object(wrapper, "terminal_owner", return_value="user")
     terminal = mocker.patch.object(wrapper, "terminal_confirmation", return_value=True)
     assert wrapper.confirm("payload", kind) is True
     terminal.assert_called_once_with("payload")
@@ -302,6 +306,7 @@ def test_no_display_uses_terminal(
     mocker: MockerFixture,
     approved: bool,
 ) -> None:
+    mocker.patch.object(wrapper, "terminal_owner", return_value="user")
     monkeypatch.setattr(sys, "platform", "linux")
     gui = mocker.patch.object(wrapper, "gui_confirmation")
     terminal = mocker.patch.object(
@@ -356,6 +361,7 @@ def test_wayland_failure_falls_back(
     failure: OSError | int,
     approved: bool,
 ) -> None:
+    mocker.patch.object(wrapper, "terminal_owner", return_value="user")
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-test")
     run = mocker.patch.object(wrapper.subprocess, "run")
@@ -419,6 +425,7 @@ def test_macos_failure_falls_back(
     capsys: pytest.CaptureFixture[str],
     failure: OSError | int,
 ) -> None:
+    mocker.patch.object(wrapper, "terminal_owner", return_value="user")
     monkeypatch.setattr(sys, "platform", "darwin")
     run = mocker.patch.object(wrapper.subprocess, "run")
     if isinstance(failure, OSError):
@@ -519,6 +526,7 @@ def test_terminal_main_preserves_stdin_payload(
     mocker: MockerFixture,
     approved: bool,
 ) -> None:
+    mocker.patch.object(wrapper, "terminal_owner", return_value="user")
     payload = b"arbitrary\xff\x00\r\nSign\n\ntrailing spaces  \n\n"
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(sys, "argv", [str(WRAPPER), "-Y", "sign", "-n", "git", "-"])
@@ -550,7 +558,7 @@ def test_remote_without_terminal_relies_on_agent(
     mocker: MockerFixture,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    mocker.patch.object(wrapper, "has_terminal", return_value=False)
+    mocker.patch.object(wrapper, "terminal_owner", return_value="none")
     gui = mocker.patch.object(wrapper, "gui_confirmation")
     terminal = mocker.patch.object(wrapper, "terminal_confirmation")
     assert wrapper.confirm("payload", "remote") is True
@@ -562,7 +570,7 @@ def test_remote_without_terminal_relies_on_agent(
 def test_none_without_terminal_refuses(
     wrapper: ModuleType, mocker: MockerFixture
 ) -> None:
-    mocker.patch.object(wrapper, "has_terminal", return_value=False)
+    mocker.patch.object(wrapper, "terminal_owner", return_value="none")
     gui = mocker.patch.object(wrapper, "gui_confirmation")
     terminal = mocker.patch.object(wrapper, "terminal_confirmation", return_value=False)
     assert wrapper.confirm("payload", "none") is False
@@ -586,6 +594,7 @@ def test_remote_hardware_key_missing_from_agent_refuses(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    mocker.patch.object(wrapper, "stale_agent_link", return_value=None)
     public = tmp_path / "id_ed25519_sk.pub"
     public.write_text("sk-ssh-ed25519@openssh.com AAAA test\n")
     listing = b"256 SHA256:test test (ED25519-SK)\n"
@@ -606,6 +615,7 @@ def test_remote_hardware_key_missing_from_agent_refuses(
 def test_remote_disk_key_missing_from_agent_signs_here(
     wrapper: ModuleType, mocker: MockerFixture, tmp_path: Path
 ) -> None:
+    mocker.patch.object(wrapper, "stale_agent_link", return_value=None)
     public = tmp_path / "id_ed25519.pub"
     public.write_text("ssh-ed25519 AAAA test\n")
     (tmp_path / "id_ed25519").write_text("private\n")
@@ -629,6 +639,7 @@ def test_remote_agent_only_key_missing_from_agent_refuses(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    mocker.patch.object(wrapper, "stale_agent_link", return_value=None)
     # An identity slot of a remote client has only the public key, for any key type.
     public = tmp_path / "identity-1.pub"
     public.write_text("ecdsa-sha2-nistp256 AAAA test\n")
@@ -645,3 +656,201 @@ def test_remote_agent_only_key_missing_from_agent_refuses(
     assert wrapper.load_key(str(public), "remote") is False
     run.assert_not_called()
     assert "run wlr-ssh-add" in capsys.readouterr().err
+
+
+def test_terminal_owner_classifies_terminals(
+    wrapper: ModuleType,
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    pane_master, pane = os.openpty()
+    hidden_master, hidden = os.openpty()
+    try:
+        pane_tty, hidden_tty = os.ttyname(pane), os.ttyname(hidden)
+        controlling = mocker.patch.object(wrapper, "controlling_terminal")
+
+        controlling.return_value = None
+        assert wrapper.terminal_owner() == "none"
+
+        controlling.return_value = hidden_tty
+        assert wrapper.terminal_owner() == "other"
+        for console in ("/dev/tty2", "/dev/console"):
+            controlling.return_value = console
+            assert wrapper.terminal_owner() == "user"
+
+        # The terminal of an ssh session or a local-terminal session.
+        controlling.return_value = pane_tty
+        for name in ("SSH_TTY", "WLR_FWD_TTY"):
+            monkeypatch.setenv(name, pane_tty)
+            assert wrapper.terminal_owner() == "user"
+            monkeypatch.delenv(name)
+        assert wrapper.terminal_owner() == "other"
+
+        # A pane of the tmux server in TMUX.
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        (tools / "tmux").write_text(
+            "#!/bin/sh\n"
+            f'[ "$*" = "-S {tmp_path}/socket list-panes -a -F #{{pane_tty}}" ] || exit 1\n'
+            f"echo /dev/pts/nonexistent; echo {pane_tty}\n"
+        )
+        (tools / "tmux").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("TMUX", f"{tmp_path}/socket,1,0")
+        assert wrapper.terminal_owner() == "user"
+        # A harness in that pane runs commands on terminals of its own.
+        controlling.return_value = hidden_tty
+        monkeypatch.setenv("SSH_TTY", pane_tty)
+        assert wrapper.terminal_owner() == "other"
+    finally:
+        for fd in (pane_master, pane, hidden_master, hidden):
+            os.close(fd)
+
+
+def test_remote_on_hidden_terminal_relies_on_agent(
+    wrapper: ModuleType,
+    mocker: MockerFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mocker.patch.object(wrapper, "terminal_owner", return_value="other")
+    gui = mocker.patch.object(wrapper, "gui_confirmation")
+    terminal = mocker.patch.object(wrapper, "terminal_confirmation")
+    assert wrapper.confirm("commit details", "remote") is True
+    gui.assert_not_called()
+    terminal.assert_not_called()
+    err = capsys.readouterr().err
+    assert "no terminal that the user sees" in err
+    assert "commit details" in err
+
+
+@pytest.mark.parametrize("kind", ["local", "none"])
+def test_no_gui_on_hidden_terminal_refuses(
+    wrapper: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    mocker.patch.object(wrapper, "terminal_owner", return_value="other")
+    terminal = mocker.patch.object(wrapper, "terminal_confirmation")
+    assert wrapper.confirm("payload", kind) is False
+    terminal.assert_not_called()
+    assert "refusing to sign" in capsys.readouterr().err
+
+
+def sign_on_terminal(
+    repo: Path, args: list[str], tty_name_variable: str | None
+) -> tuple[subprocess.Popen[bytes], int, int]:
+    """Start the signer with a new pseudo-terminal as its controlling terminal.
+
+    The caller closes both ends. A read of the master end fails while no process has the other
+    end open, so this process keeps it open.
+    """
+    master, slave = os.openpty()
+    env = dict(os.environ)
+    if tty_name_variable:
+        env[tty_name_variable] = os.ttyname(slave)
+
+    def take_terminal() -> None:
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+    process = subprocess.Popen(  # noqa: S603
+        [sys.executable, str(WRAPPER), *args],
+        cwd=repo,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        preexec_fn=take_terminal,
+    )
+    return process, master, slave
+
+
+def read_until(master: int, marker: bytes, timeout: float = 20) -> bytes:
+    output = b""
+    deadline = time.monotonic() + timeout
+    while marker not in output:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, output
+        ready, _, _ = select.select([master], [], [], remaining)
+        if ready:
+            output += os.read(master, 4096)
+    return output
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs Linux pseudo-terminals")
+@pytest.mark.parametrize("visible", [False, True])
+def test_remote_signing_on_terminal(
+    signing: Path, tmp_path: Path, visible: bool
+) -> None:
+    (tmp_path / "wlr-fwd").mkdir()
+    (tmp_path / "wlr-fwd" / "kind").write_text("remote\n")
+    payload = commit_payload(signing)
+    (signing / "payload").write_bytes(payload)
+    args = ["-Y", "sign", "-n", "git", "-f", "key", "payload"]
+    process, master, slave = sign_on_terminal(
+        signing, args, "SSH_TTY" if visible else None
+    )
+    try:
+        if visible:
+            # The user's own terminal still gets the prompt with the commit details.
+            prompt = read_until(master, b"Type Sign to sign")
+            assert b"Actual subject" in prompt
+            os.write(master, b"Sign\n")
+        _, err = process.communicate(timeout=30)
+    finally:
+        process.kill()
+        os.close(master)
+        os.close(slave)
+    assert process.returncode == 0, err
+    verify(signing, payload, (signing / "payload.sig").read_bytes())
+    assert (b"no terminal that the user sees" in err) is not visible
+    assert not (signing / "prompt.json").exists()
+
+
+def test_stale_agent_link(
+    wrapper: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    link = str(tmp_path / "wlr-fwd" / "ssh-agent.sock")
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/run/user/1000/ssh-agent")
+    assert wrapper.stale_agent_link() == link
+    monkeypatch.delenv("SSH_AUTH_SOCK")
+    assert wrapper.stale_agent_link() == link
+    monkeypatch.setenv("SSH_AUTH_SOCK", link)
+    assert wrapper.stale_agent_link() is None
+    # A plain ssh shell uses the agent of its own connection.
+    monkeypatch.setenv("SSH_AUTH_SOCK", str(tmp_path / "forwarded-agent"))
+    monkeypatch.setenv("SSH_CONNECTION", "192.0.2.1 1 192.0.2.2 22")
+    assert wrapper.stale_agent_link() is None
+    monkeypatch.setenv("TMUX", "tmux-test,1,0")
+    assert wrapper.stale_agent_link() == link
+
+
+def test_remote_stale_agent_names_the_link(
+    wrapper: ModuleType,
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    public = tmp_path / "identity-1.pub"
+    public.write_text("ecdsa-sha2-nistp256 AAAA test\n")
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/run/user/1000/ssh-agent")
+    mocker.patch.object(
+        wrapper, "stale_agent_link", return_value="/run/wlr-fwd/ssh-agent.sock"
+    )
+    mocker.patch.object(
+        wrapper,
+        "capture",
+        side_effect=[
+            subprocess.CompletedProcess([], 0, b"256 SHA256:test test (ECDSA)\n"),
+            subprocess.CompletedProcess([], 1, b""),
+        ],
+    )
+    assert wrapper.load_key(str(public), "remote") is False
+    err = capsys.readouterr().err
+    assert "SSH_AUTH_SOCK is /run/user/1000/ssh-agent" in err
+    assert "SSH_AUTH_SOCK=/run/wlr-fwd/ssh-agent.sock" in err

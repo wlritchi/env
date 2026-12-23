@@ -175,10 +175,24 @@ The hook decides between local and remote from the selected client (`wlr-fwd kin
 `SSH_CONNECTION`, which is stale in tmux panes.
 
 - Local: wayprompt dialog (or the terminal).
-- Remote with a terminal: terminal confirmation.
-- Remote without a terminal (for example an agent in a tmux pane): sign without the hook dialog,
-  and print a note. The forwarding agent's confirmation and the touch still apply.
+- Remote with a terminal that the user sees: terminal confirmation.
+- Remote without such a terminal (for example an agent in a tmux pane): sign without the hook
+  dialog, and print a note and the commit details to stderr (git shows them only if signing
+  fails). The forwarding agent's confirmation and the touch still apply.
 - None: fail at once with a message.
+
+A terminal that the user sees is a pane of the tmux server in `TMUX`, the `SSH_TTY` or
+`WLR_FWD_TTY` of the session, or a VT console. The hook compares these with its controlling
+terminal. An agent harness such as agy runs each command on a terminal of its own, which the user
+cannot type in, so a prompt there would wait without a limit. The hook cannot tell a harness from
+another program, so it treats every terminal that is not in this list as hidden. So, while the selected
+client is remote, a nested terminal (for example `:terminal` in Neovim, or zellij) gets only the
+forwarding agent's confirmation. Without a dialog and without a terminal that the user sees, a
+local or none selection fails at once.
+
+If the agent does not have the key and `SSH_AUTH_SOCK` is not the `ssh-agent.sock` link (outside
+a plain ssh shell), the hook names both paths. Such a process has an old environment, so its
+request would go to the wrong machine.
 
 ### Claude Code sessions
 
@@ -195,6 +209,17 @@ is `ssh-agent.sock` and `SSH_SK_HELPER` is `wlr-sk-helper`, as in tmux panes. If
 `wlr-ssh-add` can ask for a passphrase. A session in a plain ssh shell (with `SSH_CONNECTION` and
 without `TMUX`) keeps the agent of its connection, because `wlr-fwd kind` also uses that
 connection for it.
+
+### Sessions of the Hyperspace launcher
+
+agy and Codex have no hook that can change the environment of their commands. Their sessions get
+the environment of the Hyperspace launcher, which gets it from the service manager. A
+`systemctl --user set-environment` value overrides environment.d, so the manager can keep an old
+`SSH_AUTH_SOCK` until the next login. So the start script of the launcher
+(`machines/hyperspace-launcher-start.bash`) runs `wlr-fwd ensure` and sets `SSH_AUTH_SOCK` to
+`ssh-agent.sock` and `SSH_SK_HELPER` to `wlr-sk-helper` itself, on each host. The tmux server of
+the launcher copies `SSH_AUTH_SOCK` from the launcher into each new session (`update-environment`).
+A running session keeps its environment; it gets the links only when it starts again.
 
 ### One tmux server, started cleanly
 
