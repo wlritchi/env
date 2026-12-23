@@ -5,6 +5,7 @@ import io
 import json
 import os
 import select
+import socket
 import subprocess
 import sys
 import termios
@@ -548,6 +549,7 @@ def test_terminal_main_preserves_stdin_payload(
         run.assert_called_once_with(
             ["ssh-keygen", "-Y", "sign", "-n", "git", "-"],
             input=payload,
+            env=None,
             check=False,
         )
     else:
@@ -784,7 +786,7 @@ def read_until(master: int, marker: bytes, timeout: float = 20) -> bytes:
 
 @pytest.fixture
 def agent(signing: Path, tmp_path: Path) -> Iterator[Path]:
-    """Start an ssh-agent with the key, behind the wlr-fwd links, and use the real ssh-add."""
+    """Start an empty ssh-agent behind the wlr-fwd links, and use the real ssh-add."""
     (signing / "tools" / "ssh-add").unlink()
     socket = tmp_path / "agent.sock"
     process = subprocess.Popen(  # noqa: S603
@@ -802,12 +804,6 @@ def agent(signing: Path, tmp_path: Path) -> Iterator[Path]:
         # With all three links, wlr-fwd ensure does not select again.
         for name in ("ssh-agent.sock", "ssh-agent-fwd.sock", "gpg-agent.sock"):
             (links / name).symlink_to(socket)
-        subprocess.run(  # noqa: S603
-            ["ssh-add", "-q", str(signing / "key")],  # noqa: S607
-            env={**os.environ, "SSH_AUTH_SOCK": str(socket)},
-            check=True,
-            capture_output=True,
-        )
         yield links / "ssh-agent.sock"
     finally:
         process.kill()
@@ -815,7 +811,9 @@ def agent(signing: Path, tmp_path: Path) -> Iterator[Path]:
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs Linux pseudo-terminals")
-@pytest.mark.parametrize("case", ["visible", "hidden-agent", "hidden-key-file"])
+@pytest.mark.parametrize(
+    "case", ["visible", "hidden-agent", "hidden-key-file", "hidden-private-key"]
+)
 def test_remote_signing_on_terminal(
     signing: Path,
     tmp_path: Path,
@@ -823,11 +821,21 @@ def test_remote_signing_on_terminal(
     request: pytest.FixtureRequest,
     case: str,
 ) -> None:
-    if case == "hidden-agent":
-        monkeypatch.setenv("SSH_AUTH_SOCK", str(request.getfixturevalue("agent")))
-    else:
+    if case == "visible":
         (tmp_path / "wlr-fwd").mkdir()
         monkeypatch.setenv("SSH_AUTH_SOCK", str(tmp_path / "wlr-fwd/ssh-agent.sock"))
+    else:
+        link = request.getfixturevalue("agent")
+        monkeypatch.setenv("SSH_AUTH_SOCK", str(link))
+        if case == "hidden-private-key":
+            # -f names the private key, and no public key file is beside it.
+            (signing / "key.pub").unlink()
+        if case == "hidden-agent":
+            subprocess.run(  # noqa: S603
+                ["ssh-add", "-q", str(signing / "key")],  # noqa: S607
+                check=True,
+                capture_output=True,
+            )
     (tmp_path / "wlr-fwd" / "kind").write_text("remote\n")
     payload = commit_payload(signing)
     (signing / "payload").write_bytes(payload)
@@ -849,10 +857,14 @@ def test_remote_signing_on_terminal(
         os.close(slave)
     assert not (signing / "prompt.json").exists()
     assert (b"no terminal that the user sees" in err) is not visible
-    if case == "hidden-key-file":
+    if case.startswith("hidden-") and case != "hidden-agent":
         # Without a confirmation here, a key file must not sign in place of the agent.
         assert process.returncode == 1, err
-        assert b"would sign without confirmation" in err
+        assert (
+            b"forwarded agent does not have this key"
+            if case == "hidden-key-file"
+            else b"is a private key"
+        ) in err
         assert not (signing / "payload.sig").exists()
     else:
         assert process.returncode == 0, err
@@ -904,9 +916,7 @@ def test_remote_stale_agent_names_the_link(
     assert "SSH_AUTH_SOCK=/run/wlr-fwd/ssh-agent.sock" in err
 
 
-@pytest.mark.parametrize(
-    "case", ["in-agent", "key-file", "stale-agent", "missing", "unreadable"]
-)
+@pytest.mark.parametrize("case", ["in-agent", "key-file", "missing", "unreadable"])
 def test_delegated_signing_needs_the_forwarding_agent(
     wrapper: ModuleType,
     mocker: MockerFixture,
@@ -919,11 +929,6 @@ def test_delegated_signing_needs_the_forwarding_agent(
         public.write_text("ssh-ed25519 AAAA test\n")
     # A key file that could sign without the agent.
     (tmp_path / "id_ed25519").write_text("private\n")
-    mocker.patch.object(
-        wrapper,
-        "stale_agent_link",
-        return_value="/run/wlr-fwd/ssh-agent.sock" if case == "stale-agent" else None,
-    )
     listing = b"256 SHA256:test test (ED25519)\n"
     capture = mocker.patch.object(
         wrapper,
@@ -934,17 +939,82 @@ def test_delegated_signing_needs_the_forwarding_agent(
         ],
     )
     run = mocker.patch.object(wrapper.subprocess, "run")
-    assert wrapper.load_key(str(public), "remote", True) is (case == "in-agent")
+    agent = str(tmp_path / "forwarded.sock")
+    assert wrapper.load_key(str(public), "remote", agent) is (case == "in-agent")
     run.assert_not_called()
-    if case in {"stale-agent", "missing"}:
+    if case == "missing":
         capture.assert_not_called()
+    if case in {"in-agent", "key-file"}:
+        # ssh-add asks the agent that delegated_agent() checked, not SSH_AUTH_SOCK.
+        assert capture.call_args.args[1]["SSH_AUTH_SOCK"] == agent
     err = capsys.readouterr().err
     if case == "key-file":
         assert "would sign without confirmation" in err
-    elif case == "stale-agent":
-        assert "SSH_AUTH_SOCK=/run/wlr-fwd/ssh-agent.sock" in err
     elif case != "in-agent":
         assert "refusing to sign without confirmation" in err
+
+
+@pytest.fixture
+def agent_socket(tmp_path: Path) -> Iterator[Path]:
+    path = tmp_path / "agent.sock"
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        yield path
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "forwarded",
+        "local-agent",
+        "stale",
+        "missing",
+        "selection-changed",
+        "plain-unset",
+    ],
+)
+def test_delegated_agent(
+    wrapper: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    agent_socket: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+) -> None:
+    links = tmp_path / "wlr-fwd"
+    links.mkdir()
+    (links / "kind").write_text(
+        "local\n" if case == "selection-changed" else "remote\n"
+    )
+    link = links / "ssh-agent.sock"
+    link.symlink_to(tmp_path / "gone.sock" if case == "missing" else agent_socket)
+    monkeypatch.setenv("SSH_AUTH_SOCK", str(link))
+    monkeypatch.setenv("TMUX", "tmux-test,1,0")
+    if case == "local-agent":
+        # The link of a local selection, if the selection changed after confirm().
+        monkeypatch.setenv("WLR_FWD_LOCAL_SSH", str(agent_socket))
+    elif case == "stale":
+        monkeypatch.setenv("SSH_AUTH_SOCK", "/run/user/1000/ssh-agent")
+    elif case == "plain-unset":
+        monkeypatch.delenv("TMUX")
+        monkeypatch.delenv("SSH_AUTH_SOCK")
+        monkeypatch.setenv("SSH_CONNECTION", "192.0.2.1 1 192.0.2.2 22")
+    result = wrapper.delegated_agent()
+    err = capsys.readouterr().err
+    if case == "forwarded":
+        assert result == str(agent_socket)
+        assert err == ""
+        return
+    assert result is None
+    assert "refusing to sign without confirmation" in err
+    expected = {
+        "local-agent": "is the local agent of this machine",
+        "stale": f"SSH_AUTH_SOCK={link}",
+        "missing": f"no agent at {link}",
+        "selection-changed": "the selected machine changed",
+        "plain-unset": "forwards no agent",
+    }[case]
+    assert expected in err
 
 
 def test_delegated_signing_without_key_refuses(

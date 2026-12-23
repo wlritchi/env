@@ -179,8 +179,11 @@ The hook decides between local and remote from the selected client (`wlr-fwd kin
 - Remote without such a terminal (for example an agent in a tmux pane): sign without the hook
   dialog, and print a note and the commit details to stderr (git shows them only if signing
   fails). The forwarding agent's confirmation and the touch still apply. So only that agent may
-  sign: the hook refuses if `SSH_AUTH_SOCK` is not the `ssh-agent.sock` link (outside a plain ssh
-  shell) or the agent does not have the key, also when a key file on disk could sign.
+  sign. The hook resolves `SSH_AUTH_SOCK` once, and refuses if it is not the `ssh-agent.sock` link
+  (outside a plain ssh shell), if the socket is the local agent of this machine or does not exist,
+  if the selection is no longer remote, or if the agent does not have the key. Then it runs
+  `ssh-add -l` and `ssh-keygen -U` with the resolved socket and a copy of the public key, so that a
+  later change of the selection or a key file on disk cannot sign in place of that agent.
 - None: fail at once with a message.
 
 A terminal that the user sees is a pane of the tmux server in `TMUX`, the `SSH_TTY` or

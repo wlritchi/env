@@ -12,6 +12,7 @@
 import getopt
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,10 +21,13 @@ from pathlib import Path
 SSH_BIN = Path(__file__).resolve().parents[1] / "bin/ssh"
 
 
-def capture(args: list[str]) -> subprocess.CompletedProcess[bytes]:
+def capture(
+    args: list[str], env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(  # noqa: S603
         args,
         check=False,
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -288,14 +292,18 @@ end run'''
     return terminal_confirmation(text)
 
 
+def plain_ssh_shell() -> bool:
+    return not os.environ.get("TMUX") and any(
+        os.environ.get(name) for name in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
+    )
+
+
 def stale_agent_link() -> str | None:
     """Return the wlr-fwd agent link if SSH_AUTH_SOCK should be it but is not, else None.
 
     A plain ssh shell (not in tmux) uses the agent of its own connection, as `wlr-fwd kind` does.
     """
-    if not os.environ.get("TMUX") and any(
-        os.environ.get(name) for name in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
-    ):
+    if plain_ssh_shell():
         return None
     result = capture([str(SSH_BIN / "wlr-fwd"), "dir"])
     directory = result.stdout.decode("utf-8", errors="replace").strip()
@@ -315,39 +323,85 @@ def stale_agent_message(link: str) -> str:
     )
 
 
-def load_key(keyfile: str, kind: str, delegated: bool = False) -> bool:
+def refuse_unconfirmed(reason: str) -> None:
+    print(
+        f"wlr-git-ssh-sign: refusing to sign without confirmation: {reason}",
+        file=sys.stderr,
+    )
+
+
+def delegated_agent() -> str | None:
+    """Return the socket of the forwarding agent that signs for a user at another machine.
+
+    Without the dialog of this hook, only the confirmation of that agent protects the key. So
+    return None, with a message, unless the socket is known and is not the local agent, which
+    signs without a confirmation. The caller uses the returned path, not the link, so that a
+    later change of the selection cannot move the request to another agent.
+    """
+    current = os.environ.get("SSH_AUTH_SOCK", "")
+    if plain_ssh_shell():
+        if not current:
+            refuse_unconfirmed("this ssh connection forwards no agent")
+            return None
+        path = current
+    else:
+        result = capture([str(SSH_BIN / "wlr-fwd"), "dir"])
+        directory = result.stdout.decode("utf-8", errors="replace").strip()
+        if result.returncode or not directory:
+            refuse_unconfirmed("wlr-fwd dir failed")
+            return None
+        path = os.path.join(directory, "ssh-agent.sock")
+        if not current or os.path.normpath(current) != os.path.normpath(path):
+            refuse_unconfirmed(stale_agent_message(path))
+            return None
+    socket = os.path.realpath(path)
+    try:
+        is_socket = stat.S_ISSOCK(os.stat(socket).st_mode)
+    except OSError:
+        is_socket = False
+    if not is_socket:
+        refuse_unconfirmed(f"no agent at {path}")
+        return None
+    local = capture([str(SSH_BIN / "wlr-fwd"), "local-socket", "ssh"])
+    local_path = local.stdout.decode("utf-8", errors="replace").strip()
+    if local.returncode or not local_path:
+        refuse_unconfirmed("wlr-fwd local-socket failed")
+        return None
+    if os.path.realpath(local_path) == socket:
+        refuse_unconfirmed(f"{path} is the local agent of this machine")
+        return None
+    # The selection can change while this runs, so check it after the link was resolved.
+    if selection_kind() != "remote":
+        refuse_unconfirmed("the selected machine changed")
+        return None
+    return socket
+
+
+def load_key(keyfile: str, kind: str, agent: str | None = None) -> bool:
     """Make sure that the agent has the key. Return False if signing cannot work.
 
-    If `delegated`, the user did not confirm here, and only the confirmation of the forwarding
-    agent protects the key. Then only that agent may sign: no key file, and no other agent.
+    With `agent` (from delegated_agent()), the user did not confirm here, and only that agent
+    may sign.
     """
+    delegated = agent is not None
     public = Path(keyfile)
     if public.suffix != ".pub" and Path(f"{public}.pub").is_file():
         public = Path(f"{public}.pub")
     private = public.with_suffix("") if public.suffix == ".pub" else public
-    if delegated and (link := stale_agent_link()):
-        print(
-            f"wlr-git-ssh-sign: refusing to sign without confirmation: {stale_agent_message(link)}",
-            file=sys.stderr,
-        )
-        return False
     if not public.is_file():
         if delegated:
-            print(
-                f"wlr-git-ssh-sign: refusing to sign without confirmation: no key file {public}",
-                file=sys.stderr,
-            )
+            refuse_unconfirmed(f"no key file {public}")
         return not delegated
     fingerprint = capture(["ssh-keygen", "-lf", str(public)])
     parts = fingerprint.stdout.split()
     if fingerprint.returncode or len(parts) < 2:
         if delegated:
-            print(
-                f"wlr-git-ssh-sign: refusing to sign without confirmation: cannot read {public}",
-                file=sys.stderr,
-            )
+            refuse_unconfirmed(f"cannot read {public}")
         return not delegated
-    keys = capture(["ssh-add", "-l"])
+    keys = capture(
+        ["ssh-add", "-l"],
+        {**os.environ, "SSH_AUTH_SOCK": agent} if agent is not None else None,
+    )
     if keys.returncode == 0 and parts[1] in keys.stdout.split():
         return True
     if delegated:
@@ -426,20 +480,50 @@ def main() -> int:
                 snapshots.append(str(snapshot))
             if not confirm(description(payload), kind):
                 return 1
-        if keyfile := values.get("-f"):
+        keyfile = values.get("-f")
+        if delegated and not keyfile:
+            refuse_unconfirmed("no key (-f)")
+            return 1
+        if keyfile:
             # Make the identity slots that user.signingKey names, if nothing has made them yet.
             capture([str(SSH_BIN / "wlr-fwd"), "ensure"])
-            if not load_key(keyfile, kind, delegated):
+        agent: str | None = None
+        env: dict[str, str] | None = None
+        if delegated and keyfile:
+            if (agent := delegated_agent()) is None:
                 return 1
-        elif delegated:
-            print(
-                "wlr-git-ssh-sign: refusing to sign without confirmation: no key (-f)",
-                file=sys.stderr,
-            )
+            env = {**os.environ, "SSH_AUTH_SOCK": agent}
+            # Check and sign with one copy of the public key, without a private key beside it.
+            # With -U, ssh-keygen signs only with the agent.
+            public = Path(keyfile)
+            if public.suffix != ".pub" and Path(f"{public}.pub").is_file():
+                public = Path(f"{public}.pub")
+            key = public.read_bytes()
+            if b"PRIVATE KEY" in key:
+                refuse_unconfirmed(
+                    f"{public} is a private key and has no .pub file beside it"
+                )
+                return 1
+            copy = Path(directory) / "signing-key.pub"
+            copy.write_bytes(key)
+            keyfile = str(copy)
+            forwarded = [
+                item
+                for option, value in options
+                for item in (
+                    [option, keyfile if option == "-f" else value]
+                    if value
+                    else [option]
+                )
+            ]
+            if "-U" not in values:
+                forwarded.append("-U")
+        if keyfile and not load_key(keyfile, kind, agent):
             return 1
         return subprocess.run(  # noqa: S603
             ["ssh-keygen", *forwarded, *snapshots],  # noqa: S607
             input=stdin_payload,
+            env=env,
             check=False,
         ).returncode
 
