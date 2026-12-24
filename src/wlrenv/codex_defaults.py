@@ -1,6 +1,8 @@
-"""Manage Codex settings and command rules without syncing local trust state."""
+"""Manage Codex settings, hooks and command rules without syncing local trust state."""
 
+import json
 import os
+import shlex
 import sys
 import tomllib
 from pathlib import Path
@@ -42,6 +44,29 @@ def apply_defaults(defaults_path: Path, path: Path) -> None:
         )
 
 
+def install_model_hooks(script: Path, path: Path) -> None:
+    """Append to preserve the indices Codex uses for existing hook approvals."""
+    original = read_config(path)
+    config = json.loads(original or b'{}')
+    if not isinstance(config, dict) or not isinstance(
+        config.setdefault('hooks', {}), dict
+    ):
+        raise ValueError('expected a JSON object with a hooks object')
+    command = f'python3 -IS {shlex.quote(str(script))}'
+    group = {'hooks': [{'type': 'command', 'command': command}]}
+    changed = False
+    for event in ('SessionStart', 'SubagentStart', 'UserPromptSubmit', 'PostToolUse'):
+        groups = config['hooks'].setdefault(event, [])
+        if not isinstance(groups, list):
+            raise ValueError(f'hooks.{event}: expected a list')
+        if group not in groups:
+            groups.append(group)
+            changed = True
+    if changed:
+        content = json.dumps(config, indent=2, ensure_ascii=False) + '\n'
+        replace_config(path, original, content.encode(), 'wlr-codex-defaults')
+
+
 def main() -> None:
     root = os.environ.get('WLR_ENV_PATH')
     if not root:
@@ -58,5 +83,8 @@ def main() -> None:
         original = read_config(path)
         if path.is_symlink() or original != rules:
             replace_config(path, original, rules, 'wlr-codex-defaults')
+
+        path = home / 'hooks.json'
+        install_model_hooks(Path(root) / 'lib/codex-model.py', path.resolve())
     except (OSError, ValueError, RuntimeError, TOMLKitError) as exc:
         sys.exit(f'wlr-codex-defaults: cannot update {path}: {exc}')

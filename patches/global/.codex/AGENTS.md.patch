@@ -1,0 +1,15 @@
+--- a/dotfiles/.codex/AGENTS.md
++++ b/dotfiles/.codex/AGENTS.md
+@@ -29,6 +29,12 @@
+ ## Commit messages
+
+ ### Attribution
++
++Unless the repository or the guidance below specifies otherwise, add one
++`Co-authored-by: Codex MODEL <noreply@openai.com>` trailer to commits you create or amend.
++Use the latest display name reported by the Codex model hook for MODEL, for example
++`Co-authored-by: Codex GPT-6.3-Astra <noreply@openai.com>`. Use the model ID if no display name
++is available. For policies that ask for a model ID, use the ID as reported by the hook.
+
+ Some projects, including many large FOSS projects, have an LLM or attribution policy that prefers
+ or requires the use of `Assisted-by:` in place of `Co-Authored-By:`. Check for such a policy, and

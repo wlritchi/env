@@ -1,3 +1,6 @@
+import json
+import shlex
+import subprocess
 import tomllib
 from pathlib import Path
 from stat import S_IMODE
@@ -119,3 +122,78 @@ def test_concurrent_edit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         codex_defaults.apply_defaults(DEFAULTS, path)
     assert path.read_text() == saved
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_keep_existing_hook_indices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('WLR_ENV_PATH', str(ROOT))
+    monkeypatch.setenv('CODEX_HOME', str(tmp_path))
+    path = tmp_path / 'hooks.json'
+    local = {
+        'hooks': [{'type': 'mcp_tool', 'server': 'subspace', 'tool': 'codex_claim'}]
+    }
+    path.write_text(json.dumps({'hooks': {'UserPromptSubmit': [local]}}))
+    codex_defaults.main()
+    first = path.stat()
+    codex_defaults.main()
+    assert path.stat().st_ino == first.st_ino
+    hooks = json.loads(path.read_text())['hooks']
+    assert hooks['UserPromptSubmit'] == [local, *hooks['SessionStart']]
+    assert len(hooks['SessionStart']) == 1
+    assert hooks['SessionStart'] == hooks['SubagentStart'] == hooks['PostToolUse']
+
+
+@pytest.mark.parametrize('content', ['{', '[]', '{"hooks":{"PostToolUse":{}}}'])
+def test_preserve_invalid_hooks(tmp_path: Path, content: str) -> None:
+    path = tmp_path / 'hooks.json'
+    path.write_text(content)
+    with pytest.raises(ValueError):
+        codex_defaults.install_model_hooks(ROOT / 'lib/codex-model.py', path)
+    assert path.read_text() == content
+
+
+def test_model_hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('WLR_ENV_PATH', str(ROOT))
+    monkeypatch.setenv('CODEX_HOME', str(tmp_path))
+    codex_defaults.main()
+    hooks = json.loads((tmp_path / 'hooks.json').read_text())['hooks']
+    catalog = tmp_path / 'models_cache.json'
+    catalog.write_text(
+        json.dumps({'models': [{'slug': 'a', 'display_name': 'Model A'}]})
+    )
+
+    def report(
+        event: str, model: str, session: str = 'root', agent: str | None = None
+    ) -> str:
+        command = hooks[event][0]['hooks'][0]['command']
+        payload = {
+            'hook_event_name': event,
+            'session_id': session,
+            'model': model,
+            'agent_id': agent,
+        }
+        output = subprocess.check_output(  # noqa: S603
+            shlex.split(command), input=json.dumps(payload), text=True
+        )
+        if not output:
+            return ''
+        result = json.loads(output)['hookSpecificOutput']
+        assert result['hookEventName'] == event
+        return result['additionalContext']
+
+    first = report('SessionStart', 'a')
+    assert 'Model A' in first and 'model ID: a' in first
+    assert not report('UserPromptSubmit', 'a')
+    assert report('UserPromptSubmit', 'a', session='other') == first
+    assert 'model ID: b' in report('SubagentStart', 'b', agent='child')
+    assert not report('PostToolUse', 'b', agent='child')
+    assert not report('PostToolUse', 'a')
+    assert 'model ID: b' in report('UserPromptSubmit', 'b')
+    assert not report('PostToolUse', 'b')
+    assert report('PostToolUse', 'a') == first
+    assert report('SessionStart', 'a') == first
+    catalog.write_text('{')
+    assert 'model ID: b' in report('UserPromptSubmit', 'b')
+    catalog.unlink()
+    assert 'model ID: a' in report('UserPromptSubmit', 'a')
