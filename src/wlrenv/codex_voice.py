@@ -20,6 +20,8 @@ from types import FrameType
 
 PASTE = b'\x1b[200~'
 END_PASTE = b'\x1b[201~'
+# Foot with Codex's CSI >7u sends plain spaces, then this key-up.
+SPACE_UP = b'\x1b[32;1:3u'
 # tmux reports repeated spaces without a key-up. Allow for niri's 600 ms
 # initial repeat delay plus scheduling jitter, then use the shorter repeat gap.
 IDLE = 1.0
@@ -169,6 +171,7 @@ class Dictation:
         self.pending = 0
         self.last_space = 0.0
         self.ignore_repeats = False
+        self.release_prefix = b''
 
     def discard_capture(self) -> None:
         self.capture_at = None
@@ -177,6 +180,7 @@ class Dictation:
             self.capture = None
 
     def cancel(self) -> None:
+        self.release_prefix = b''
         self.discard_capture()
         if self.transcribing:
             self.transcribing.kill()
@@ -220,6 +224,8 @@ class Dictation:
         self.deadline = now + 60
 
     def timeout(self) -> float | None:
+        if self.release_prefix:
+            return max(0.0, self.last_input + POLL_INTERVAL - time.monotonic())
         if self.capture_at is not None:
             return max(0.0, self.capture_at - time.monotonic())
         if self.capture or self.transcribing or self.pending or self.ignore_repeats:
@@ -227,6 +233,13 @@ class Dictation:
         return None
 
     def tick(self, now: float) -> bytes:
+        if self.release_prefix:
+            # A lone Esc cancels. Wait one poll for a split key-up before
+            # acting on it, even if the transcript has just finished.
+            if now < self.last_input + POLL_INTERVAL:
+                return b''
+            data, self.release_prefix = self.release_prefix, b''
+            return self.other_input(data)
         if (self.recording or self.transcribing) and now >= self.deadline:
             self.ignore_repeats = self.recording
             self.cancel()
@@ -276,27 +289,24 @@ class Dictation:
         self.pending = 0
         return spaces
 
-    def feed(self, data: bytes, now: float, *, pasting: bool = False) -> bytes:
-        idle = now - self.last_input >= IDLE
-        self.last_input = now
-        if not pasting and data and not data.strip(b' '):
-            if self.recording or self.ignore_repeats:
-                self.last_space = now
-                return b''
-            if not self.transcribing and (self.pending or len(data) == 1):
-                # Buffer the trigger itself. A following non-space flushes it
-                # immediately, before that key, without any synthetic Backspace.
-                taps = self.expire_spaces(now)
-                if not self.pending:
-                    self.capture_at = now if idle else now + TYPING_DELAY
-                    self.maybe_capture(now)
-                self.last_space = now
-                self.pending += len(data)
-                if self.pending >= 4:  # initial press plus three repeats
-                    self.pending = 0
-                    self.confirm(now)
-                return taps
+    def spaces(self, count: int, now: float, *, idle: bool) -> bytes:
+        if self.recording or self.ignore_repeats:
+            self.last_space = now
+            return b''
+        # Buffer the trigger itself. A following non-space flushes it
+        # immediately, before that key, without any synthetic Backspace.
+        taps = self.expire_spaces(now)
+        if not self.pending:
+            self.capture_at = now if idle else now + TYPING_DELAY
+            self.maybe_capture(now)
+        self.last_space = now
+        self.pending += count
+        if self.pending >= 4:  # initial press plus three repeats
+            self.pending = 0
+            self.confirm(now)
+        return taps
 
+    def other_input(self, data: bytes) -> bytes:
         if self.recording:
             # Esc while Space is still down must not start a second recording.
             self.ignore_repeats = True
@@ -307,6 +317,61 @@ class Dictation:
             if data in (b'\x1b', b'\r', b'\n'):
                 return b''
         return self.flush() + data
+
+    def feed(self, data: bytes, now: float, *, pasting: bool = False) -> bytes:
+        output = bytearray()
+        if self.release_prefix and now >= self.last_input + POLL_INTERVAL:
+            output.extend(self.tick(now))
+        idle = now - self.last_input >= IDLE
+        self.last_input = now
+        data = self.release_prefix + data
+        self.release_prefix = b''
+        # Only parse leading repeats and releases. Once ordinary input (such
+        # as a paste opener) starts, leave the rest of the read intact.
+        while data and not pasting:
+            holding = self.recording or self.ignore_repeats
+            rest = data.lstrip(b' ')
+            count = len(data) - len(rest)
+            if count:
+                if (
+                    not holding
+                    and rest
+                    and not (rest.startswith(SPACE_UP) or SPACE_UP.startswith(rest))
+                ):
+                    break
+                if (
+                    holding
+                    or self.pending
+                    or (not rest and count == 1 and not self.transcribing)
+                ):
+                    output.extend(self.spaces(count, now, idle=idle))
+                else:
+                    # A tap batched with more input needs no capture.
+                    output.extend(self.other_input(data[:count]))
+                data = rest
+                if not data:
+                    break
+            if data.startswith(SPACE_UP):
+                self.ignore_repeats = False
+                if self.recording:
+                    self.stop(now)
+                output.extend(self.flush())
+                data = data[len(SPACE_UP) :]
+                idle = False
+            elif SPACE_UP.startswith(data) and (
+                count or holding or self.transcribing or self.pending
+            ):
+                self.release_prefix = data
+                return bytes(output)
+            elif self.recording and data.startswith((b'\x1b ', b'\x1b\x1b')):
+                # Esc can arrive alongside the next repeat or key-up.
+                self.other_input(b'\x1b')
+                data = data[1:]
+            else:
+                break
+        if data:
+            output.extend(self.other_input(data))
+        return bytes(output)
 
 
 class VoiceCursor:
@@ -415,6 +480,8 @@ def relay(
             sources.remove(control)
         now = time.monotonic()
         data = b''
+        # A read can begin in a paste and contain its closing delimiter.
+        pasting = keyboard is not None and keyboard.pasting
         if 0 in ready:
             data = os.read(0, 65536)
             if not data:
@@ -424,7 +491,7 @@ def relay(
         if voice:
             try:
                 if data and keyboard:
-                    data = voice.feed(data, now, pasting=keyboard.pasting)
+                    data = voice.feed(data, now, pasting=pasting)
                 outgoing.extend(data)
                 outgoing.extend(voice.tick(now))
             except (OSError, subprocess.TimeoutExpired) as error:

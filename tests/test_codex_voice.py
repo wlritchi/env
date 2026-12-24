@@ -15,6 +15,8 @@ from pytest_mock import MockerFixture
 
 from wlrenv import codex_voice as voice
 
+SPACE_UP = b'\x1b[32;1:3u'
+
 
 @pytest.fixture
 def session(tmp_path: Path, mocker: MockerFixture) -> Iterator[voice.Dictation]:
@@ -211,10 +213,97 @@ def test_release_and_transcribe(session: voice.Dictation) -> None:
     assert not session.result.exists()
 
 
+@pytest.mark.parametrize('split', range(len(SPACE_UP) + 1))
+def test_foot_space_release(session: voice.Dictation, split: int) -> None:
+    # Foot with CSI >7u: one press, 41 repeats, then an explicit key-up.
+    assert not session.feed(b' ', 1)
+    assert session.capture is not None
+    write_audio(session.capture.wav, b'\x01\x00' * 512)
+    assert not session.feed(b' ' * 41 + SPACE_UP[:split], 1.6)
+    assert not session.tick(1.6)
+    if split < len(SPACE_UP):
+        assert session.recording
+        assert not session.feed(SPACE_UP[split:], 1.61)
+    assert isinstance(session.transcribing, MagicMock)
+    transcriber = session.transcribing
+    assert not session.tick(2)
+    assert not session.feed(SPACE_UP, 2.01)
+    assert session.transcribing is transcriber
+    assert isinstance(voice.subprocess.Popen, MagicMock)
+    assert voice.subprocess.Popen.call_count == 2  # recorder and transcriber
+    transcriber.poll.return_value = transcriber.returncode = 0
+    session.result.write_bytes(b'draft')
+    assert session.tick(2.1) == voice.PASTE + b'draft' + voice.END_PASTE
+    assert not session.tick(3)
+
+
+def test_late_release_during_transcription(session: voice.Dictation) -> None:
+    hold_space(session)
+    assert session.capture is not None
+    write_audio(session.capture.wav, b'\x01\x00' * 512)
+    assert not session.tick(2)
+    transcriber = session.transcribing
+    assert transcriber is not None
+    for byte in SPACE_UP:
+        assert not session.feed(bytes([byte]), 2.01)
+        assert not session.tick(2.01)
+    assert session.transcribing is transcriber
+
+
+def test_foot_taps_and_typing(session: voice.Dictation) -> None:
+    assert session.feed(b'one', 1) == b'one'
+    assert not session.feed(b' ', 1.01)
+    assert session.feed(SPACE_UP + b'two', 1.02) == b' two'
+    assert session.feed(b' ' + SPACE_UP, 1.03) == b' '
+    assert not session.feed(b' ', 1.04)
+    assert session.feed(b'   indented', 1.05) == b'    indented'
+    assert not session.tick(2)
+    assert isinstance(voice.subprocess.Popen, MagicMock)
+    voice.subprocess.Popen.assert_not_called()
+
+
+def test_pasted_release_is_literal(session: voice.Dictation) -> None:
+    paste = voice.PASTE + b'    ' + SPACE_UP + voice.END_PASTE
+    for split in range(1, len(paste)):
+        keyboard = voice.Keyboard()
+        first = session.feed(keyboard.feed(paste[:split]), 1)
+        pasting = keyboard.pasting
+        rest = session.feed(keyboard.feed(paste[split:]), 1.01, pasting=pasting)
+        assert first + rest == paste
+
+
+def test_escape_batched_with_repeats_and_release(session: voice.Dictation) -> None:
+    hold_space(session)
+    assert not session.feed(b'  \x1b  ' + SPACE_UP, 1.8)
+    assert not session.ignore_repeats
+    assert not session.recording
+    assert not session.transcribing
+    assert session.feed(b' ' + SPACE_UP, 1.81) == b' '
+
+
+def test_typing_batched_with_release_cancels_draft(session: voice.Dictation) -> None:
+    hold_space(session)
+    assert session.capture is not None
+    write_audio(session.capture.wav, b'\x01\x00' * 512)
+    assert session.feed(b'  ' + SPACE_UP + b'word', 1.8) == b'word'
+    assert session.transcribing is None
+    assert not session.tick(2)
+
+
+@pytest.mark.parametrize('key', [b'\x1b[D', b'\x1b[32;2:3u'])
+def test_other_input_still_cancels(session: voice.Dictation, key: bytes) -> None:
+    hold_space(session)
+    assert not session.feed(b'\x1b', 1.8)
+    assert session.feed(key[1:], 1.81) == key
+    assert session.capture is None
+    assert session.transcribing is None
+
+
 @pytest.mark.parametrize('key', [b'\x1b', b'\r', b'\n', b'x', b'\x03'])
 def test_cancel(session: voice.Dictation, key: bytes) -> None:
     hold_space(session)
     assert session.feed(key, 1.8) == (key if key in (b'x', b'\x03') else b'')
+    assert not session.tick(1.8 + voice.POLL_INTERVAL)
     assert session.capture is None
     assert session.transcribing is None
     assert not session.tick(3)
@@ -260,6 +349,20 @@ def test_escape_while_still_holding(session: voice.Dictation) -> None:
     session.tick(2.4)
     assert not session.feed(b' ', 3.5)
     assert session.feed(b'x', 3.6) == b' x'
+
+
+def test_escape_preempts_completed_transcript(session: voice.Dictation) -> None:
+    hold_space(session)
+    assert session.capture is not None
+    write_audio(session.capture.wav, b'\x01\x00' * 512)
+    assert not session.feed(SPACE_UP, 1.8)
+    assert isinstance(session.transcribing, MagicMock)
+    session.transcribing.poll.return_value = session.transcribing.returncode = 0
+    session.result.write_bytes(b'late draft')
+    assert not session.feed(b'\x1b', 1.9)
+    assert not session.tick(1.91)
+    assert not session.tick(2)
+    assert session.transcribing is None
 
 
 def test_failed_transcription_drops_partial_text(session: voice.Dictation) -> None:
@@ -313,7 +416,7 @@ def test_voice_cursor(
     next_frame = capsysbinary.readouterr().out
     assert next_frame.startswith(b'\x1b]12;#') and next_frame != first
     assert not session.feed(b'\x1b', 2.2)
-    cursor.update(session, 2.2)
+    assert not session.tick(2.2 + voice.POLL_INTERVAL)
     cursor.update(session, 2.3)
     assert capsysbinary.readouterr().out == b'\x1b]112\x1b\\'
     assert isinstance(voice.notify_error, MagicMock)
