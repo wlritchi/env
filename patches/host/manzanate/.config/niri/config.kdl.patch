@@ -54,8 +54,8 @@ index eb631b7..ff258bb 100644
 -    Alt+Shift+Return { spawn "alacritty"; }
 +    Alt+Shift+Return { spawn "foot"; }
      // A new Hyperspace session. wlr-fwd selects this machine on input in the window.
--    Ctrl+Alt+Shift+Return { spawn "alacritty" "-e" "wlr-fwd" "local-terminal" "codex-voice-shim" "hyperspace" "attach" "--new"; }
-+    Ctrl+Alt+Shift+Return { spawn "foot" "-e" "wlr-fwd" "local-terminal" "codex-voice-shim" "hyperspace" "attach" "--new"; }
+-    Ctrl+Alt+Shift+Return { spawn "alacritty" "-e" "wlr-fwd" "local-terminal" "codex-voice-shim" "hyperspace" "attach"; }
++    Ctrl+Alt+Shift+Return { spawn "foot" "-e" "wlr-fwd" "local-terminal" "codex-voice-shim" "hyperspace" "attach"; }
      Alt+P { spawn "fuzzel"; }
      Alt+Shift+P { spawn "yubikey-oath-dmenu" "--type" "--menu-cmd" "fuzzel -dp 'TOTP >'"; }
      Super+Alt+L { spawn "swaylock"; }
