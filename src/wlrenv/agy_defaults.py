@@ -6,10 +6,12 @@ user allows, so the file cannot be a linked dotfile.
 
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 
 from wlrenv.config_file import read_config, replace_config
+from wlrenv.hyperspace_statusline import statusline_command
 
 type Json = bool | int | float | str | list[Json] | dict[str, Json] | None
 
@@ -46,12 +48,20 @@ def merge(current: dict[str, Json], defaults: dict[str, Json], where: str = '') 
     return changed
 
 
-def apply_defaults(defaults_path: Path, path: Path) -> None:
+def apply_defaults(
+    defaults_path: Path, path: Path, command: list[str] | None = None
+) -> None:
     defaults = json.loads(defaults_path.read_bytes())
     original = read_config(path)
     settings = json.loads(original) if original and original.strip() else {}
     if not isinstance(settings, dict):
         raise ValueError('expected a JSON object')
+    if command and 'statusLine' not in settings:
+        defaults['statusLine'] = {
+            'type': 'command',
+            'command': shlex.join(command),
+            'stack_with_default': True,
+        }
     if merge(settings, defaults):
         content = json.dumps(settings, indent=2, ensure_ascii=False) + '\n'
         replace_config(path, original, content.encode(), 'wlr-agy-defaults')
@@ -63,6 +73,10 @@ def main() -> None:
         sys.exit('wlr-agy-defaults: WLR_ENV_PATH is not set')
     path = Path.home() / '.gemini/antigravity-cli/settings.json'
     try:
-        apply_defaults(Path(root) / 'config/agy/settings.json', path.resolve())
+        apply_defaults(
+            Path(root) / 'config/agy/settings.json',
+            path.resolve(),
+            statusline_command('agy'),
+        )
     except (OSError, ValueError, RuntimeError) as exc:
         sys.exit(f'wlr-agy-defaults: cannot update {path}: {exc}')

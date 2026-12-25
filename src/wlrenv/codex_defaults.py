@@ -11,13 +11,41 @@ import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
 from wlrenv.config_file import read_config, replace_config
+from wlrenv.hyperspace_statusline import statusline_command
 
 # Tables that defaults.toml replaces as a whole. Other tables can contain local
 # trust records or plugin settings, so defaults.toml cannot set them.
 OWNED_TABLES = frozenset({'otel'})
 
 
-def apply_defaults(defaults_path: Path, path: Path) -> None:
+def add_statusline(config: tomlkit.TOMLDocument, command: list[str]) -> bool:
+    """Seed a footer once. Keep local provider choices, MCP servers and fields."""
+    tui = config.get('tui', {})
+    servers = config.get('mcp_servers', {})
+    if not isinstance(tui, dict) or not isinstance(servers, dict):
+        raise ValueError('tui and mcp_servers must be tables')
+    name = 'hyperspace_line'
+    if 'status_line_provider' in tui or name in servers:
+        return False
+
+    config.setdefault('mcp_servers', tomlkit.table())[name] = {
+        'command': command[0],
+        'args': command[1:],
+    }
+    provider = tomlkit.inline_table()
+    provider.update({'server': name, 'tool': 'statusline'})
+    tui = config.setdefault('tui', tomlkit.table())
+    tui['status_line_provider'] = provider
+    tui.setdefault(
+        'status_line',
+        ['model-with-reasoning', 'current-dir', 'context-used', 'thread-name'],
+    )
+    return True
+
+
+def apply_defaults(
+    defaults_path: Path, path: Path, command: list[str] | None = None
+) -> None:
     with defaults_path.open('rb') as source:
         defaults = tomllib.load(source)
 
@@ -38,6 +66,8 @@ def apply_defaults(defaults_path: Path, path: Path) -> None:
             config[key] = value
             changed = True
 
+    if command:
+        changed |= add_statusline(config, command)
     if changed:
         replace_config(
             path, original, config.as_string().encode(), 'wlr-codex-defaults'
@@ -75,7 +105,9 @@ def main() -> None:
     home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
     path = home / 'config.toml'
     try:
-        apply_defaults(source / 'defaults.toml', path.resolve())
+        apply_defaults(
+            source / 'defaults.toml', path.resolve(), statusline_command('codex')
+        )
 
         # Codex skips symlinked rules at startup and writes its own default.rules.
         path = home / 'rules/wlrenv.rules'

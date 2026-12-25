@@ -23,7 +23,7 @@
         "type": "separator"
       },
       {
-        "commandPath": "\"${WLR_ENV_PATH:-$HOME/.wlrenv}/bin/util/wlr-ccstatusline-hyperspace\"",
+        "commandPath": "\"$HOME/.local/bin/hyperspace\" statusline --harness claude-code 2>/dev/null || :",
         "id": "fee63fbc-dfcb-469e-8265-22d5688fb427",
         "preserveColors": true,
         "timeout": 3000,
