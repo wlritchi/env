@@ -54,6 +54,8 @@ Legacy worktrees will have been created in a `.worktrees/` folder inside the roo
 you need to work with an existing legacy worktree and `.worktrees/` isn't gitignored, add it to the
 root gitignore.
 
+When all of your work is merged, exit and clean up the worktree and branch.
+
 # Locations
 
 For dependency git repositories, I put them under ~/repo-name, or occasionally ~/org-name/repo-name.
@@ -94,3 +96,6 @@ are my additions:
   input, it starts a follow-up session that continues development and asks.
 - In my private, single-user repositories, the unit of work ends when the work is merged into main
   (and pushed, if the repository has a remote).
+- A plan is not a unit of work; it describes one. If a brief asks you to come up with a plan, it's
+  because I want to implement it. You can hand the design to a follow-up if it makes sense to
+  split it, but your session's not done until the plan has been accepted and work has begun.
