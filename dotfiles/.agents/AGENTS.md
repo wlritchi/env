@@ -99,3 +99,5 @@ are my additions:
 - A plan is not a unit of work; it describes one. If a brief asks you to come up with a plan, it's
   because I want to implement it. You can hand the design to a follow-up if it makes sense to
   split it, but your session's not done until the plan has been accepted and work has begun.
+- If you're fanning out work to follow-up sessions, and the scope of the work warrants its own
+  project coordinator session below your own coordinator, either create that session or become it.
