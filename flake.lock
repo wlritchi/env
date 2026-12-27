@@ -24,11 +24,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798370816,
-        "narHash": "sha256-UriYCo5YFWQBAeQmfyLlAHgp+g0KFfasRTIpkWb9cYQ=",
+        "lastModified": 1798374240,
+        "narHash": "sha256-w3rM9K0nL+spdHJIZV1IAqmefXdRCT1xknNRi7jxTCE=",
         "owner": "wlritchi",
         "repo": "ccpatch",
-        "rev": "017e5d87c29fe1b2d6e034a828e4d92bfee0507a",
+        "rev": "42bdd5971b8206a6ccfe66388ca7d9305d22e1cb",
         "type": "github"
       },
       "original": {
@@ -97,11 +97,11 @@
     "homebrew-cask": {
       "flake": false,
       "locked": {
-        "lastModified": 1798101750,
-        "narHash": "sha256-jMEGHceG16m4NKbsVL6hsQ00BQb1x9onCXRcmpFXp10=",
+        "lastModified": 1798370541,
+        "narHash": "sha256-VxaOsZ60yjuzE4fIVTCJfbjnNFG0F3juNkflD7PjiJs=",
         "owner": "homebrew",
         "repo": "homebrew-cask",
-        "rev": "b930bd606285e2063844568b251cf935e624ca05",
+        "rev": "32a644d09008bc5bf857091a9cee81c4520d2262",
         "type": "github"
       },
       "original": {
@@ -113,11 +113,11 @@
     "homebrew-core": {
       "flake": false,
       "locked": {
-        "lastModified": 1798102848,
-        "narHash": "sha256-aZq0iwDkcTeYfYHSU1k+ag+ArXl7T8NCHhTctfLr2CE=",
+        "lastModified": 1798372647,
+        "narHash": "sha256-rpKRVuPNXwOKsg3pchD36pCrLkrOP7o+cUDvcS7m8BE=",
         "owner": "homebrew",
         "repo": "homebrew-core",
-        "rev": "becb997e4a14d0b793dbdb3e54241e476c4ac416",
+        "rev": "913257a22c2ee1d2348574635d73441d11f0d883",
         "type": "github"
       },
       "original": {
@@ -129,16 +129,16 @@
     "hyperspace": {
       "flake": false,
       "locked": {
-        "lastModified": 1798101661,
-        "narHash": "sha256-PTQv7TFHb4yc1whfbjW+WOrgoR5RkBTbEzd8akFtC0g=",
+        "lastModified": 1798186221,
+        "narHash": "sha256-tH2KOcyKUaPc0kV2JaqHG7kydCigm0/bMRrabZXQKJQ=",
         "owner": "wlritchi",
         "repo": "hyperspace",
-        "rev": "ea467ec2900ab54a24848d68ac413364e946042c",
+        "rev": "590995f595047a56302522b60d736c161f13b92c",
         "type": "github"
       },
       "original": {
         "owner": "wlritchi",
-        "ref": "0.49.0",
+        "ref": "0.52.1",
         "repo": "hyperspace",
         "type": "github"
       }
@@ -222,11 +222,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1798102288,
-        "narHash": "sha256-SNme3O5uY06mcb6P7AU7XPgKFICgwhW/4KBvXpyjQq4=",
+        "lastModified": 1798359448,
+        "narHash": "sha256-+QDJfC/09nJ7fL6s38cOylDGg+dYdhZeuczdxbyz6ak=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "9ff2bd4e870888219fd7674b48c520a2dc95644d",
+        "rev": "f4caba2834e20d59ad05599a46f9414382ce58e3",
         "type": "github"
       },
       "original": {
@@ -271,16 +271,16 @@
     "subspace": {
       "flake": false,
       "locked": {
-        "lastModified": 1797395626,
-        "narHash": "sha256-9uWDZ3cQk1PLZO3cm28Veehg2QhEj2LkcC0ft0SKEj0=",
+        "lastModified": 1798347848,
+        "narHash": "sha256-hg5ii/xVHlY1jtHHgULyxp7FepG5ehkexI+SuPoXTuU=",
         "owner": "wlritchi",
         "repo": "subspace",
-        "rev": "472855683686fcc41bb15997d90043a42f97c503",
+        "rev": "36c6eb3b37fb49234314456ed753358bd07120b1",
         "type": "github"
       },
       "original": {
         "owner": "wlritchi",
-        "ref": "1.13.0",
+        "ref": "1.14.0",
         "repo": "subspace",
         "type": "github"
       }
@@ -288,16 +288,16 @@
     "subspace-plugin": {
       "flake": false,
       "locked": {
-        "lastModified": 1797396410,
-        "narHash": "sha256-i0BmIPLrYeldcUIeCr/dKb3w5yjobF2Gs6oNoT3QuNk=",
+        "lastModified": 1798349697,
+        "narHash": "sha256-CUQAbeHm2lomOjDbXo9g6n8qkZkGJvWLGO6XRMktvTs=",
         "owner": "wlritchi",
         "repo": "subspace",
-        "rev": "e80a614bb7cf85561fc28a961ee103934ff9af78",
+        "rev": "747eb9568ba3dd758426bfb93da6f65ed630293d",
         "type": "github"
       },
       "original": {
         "owner": "wlritchi",
-        "ref": "plugin-v2.4.1",
+        "ref": "plugin-v2.5.1",
         "repo": "subspace",
         "type": "github"
       }

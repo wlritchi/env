@@ -27,7 +27,7 @@
     # prefixes): `nix flake update` alone keeps the tag, so wlr-update-locks
     # moves it to the newest release first.
     hyperspace = {
-      url = "github:wlritchi/hyperspace/0.49.0";
+      url = "github:wlritchi/hyperspace/0.52.1";
       flake = false;
     };
     nix-darwin = {
@@ -37,13 +37,13 @@
     # A release tag: `nix flake update` alone keeps the tag, so
     # wlr-update-locks moves it to the newest release first.
     subspace = {
-      url = "github:wlritchi/subspace/1.13.0";
+      url = "github:wlritchi/subspace/1.14.0";
       flake = false;
     };
     # Plugin releases are independent of the server. Codex and agy both
     # install from this checkout, including on hosts without a local server.
     subspace-plugin = {
-      url = "github:wlritchi/subspace/plugin-v2.4.1";
+      url = "github:wlritchi/subspace/plugin-v2.5.1";
       flake = false;
     };
     try = {
