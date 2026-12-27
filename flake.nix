@@ -154,7 +154,11 @@
             # repo extends us with.
             extraUnfreePredicate =
               pkg:
-              nixpkgs.lib.hasPrefix "claude-code-patched" (nixpkgs.lib.getName pkg) || extraUnfreePredicate pkg;
+              builtins.elem (nixpkgs.lib.getName pkg) [
+                "claude-code-patched"
+                "claude-code-stock"
+              ]
+              || extraUnfreePredicate pkg;
           };
           modules = [ platformModule ] ++ extraModules;
           extraSpecialArgs = {

@@ -43,8 +43,11 @@ in
       "ns"
     ];
 
-    # Patched Claude Code, plus the cc-openai-proxy user service.
-    programs.ccpatch.enable = true;
+    # Workstations use Anthropic directly. The proxy service follows the flavor.
+    programs.ccpatch = {
+      enable = true;
+      flavor = lib.mkDefault "stock";
+    };
 
     # Codex remembers the real path of a local marketplace. Keep the root
     # stable across upgrades by linking its contents into a real directory.

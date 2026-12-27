@@ -6,10 +6,47 @@ For plugin installation, status lines or service configuration, see
 
 ## Claude Code
 
-`programs.ccpatch.enable` in `machines/common.nix` installs patched `claude`,
-`ccpatch` and `cc-openai-proxy` from the `ccpatch` flake input
-(`github:wlritchi/ccpatch`). Update with
-`nix flake update ccpatch && wlr-nix-rebuild`.
+Both workstation platforms import `machines/common.nix`. It selects
+`programs.ccpatch.flavor = "stock"` by default for native Anthropic access.
+Use agy or Codex for other models. The wrapper adds the ccpatch mods through
+`CLAUDE_CODE_PLUGIN_DIRS`. Home Manager installs `ccpatch` and
+`cc-openai-proxy` too, but leaves the proxy service off. Keep both Claude
+package names in the Home Manager unfree predicate for rollback.
+
+### Test a local ccpatch revision
+
+From the review worktree, set `CCPATCH_SRC` to a clean local ccpatch checkout
+at the reviewed commit. Build the package selected by Home Manager on each
+native host (x86_64-linux, aarch64-linux, aarch64-darwin). This bypasses the
+old pin for this build only and does not activate a generation.
+
+```bash
+set -euo pipefail
+src=$(git -C "$CCPATCH_SRC" rev-parse --show-toplevel)
+rev=$(git -C "$src" rev-parse HEAD)
+pkg=$(NIX_SYSTEM= NIX_HOSTNAME=default nix build --impure --no-write-lock-file \
+    --override-input ccpatch "git+file://$src?rev=$rev" \
+    --no-link --print-out-paths .#homeConfigurations.default.config.programs.ccpatch.package)
+(cd "$src" && CCPATCH_STOCK_CLAUDE="$pkg/bin/claude" uv run --frozen pytest \
+    tests/ccpatch/test_thinking_display.py tests/ccpatch/test_mods_plugin.py \
+    tests/ccpatch/test_stock_background.py)
+```
+
+The ccpatch README describes these fake-key, loopback checks. The background
+test uses a fixture plugin. Also check [Subspace delivery](sessions.md#claude-launcher-transition)
+with the actual plugin. Evaluation alone cannot check either worker. Only
+run `nix flake update ccpatch` after the reviewed revision is available from
+the GitHub input. Check the resolved revision before rollout.
+
+### Rollback
+
+Keep the previous generation and private launcher settings. After draining
+jobs as for the [transition](sessions.md#claude-launcher-transition), restore
+that generation or set `programs.ccpatch.flavor = "patched";` in a host
+module. This selects 2.1.337 and defaults `programs.ccpatch.proxy.enable` to
+true. Restore any previous proxy overrides, environment and launcher arguments.
+Start a fresh daemon through the restored wrapper and verify a new session
+before resuming old work. Package rollback does not convert transcripts.
 
 ## Codex
 

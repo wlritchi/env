@@ -11,16 +11,56 @@ cached tokens without prompting. On SSH-only hosts, use the auto-detected
   `machines/uv-tools.nix`. The launcher reloads `~/.local/bin/hyperspace` and
   updates the Codex plugin. [Codex and agy defaults](cli.md) probe it for
   `statusline` and preserve existing providers. Claude uses a ccstatusline widget.
-- Set `launcher_claude_args` in `config.toml` (also for `launch` and `attach`).
-  End with `--permission-mode auto` because the last option must not take a
-  list. Pass relay variables via `launcher_env`, `launcher_secret_env`
-  (`hyperspace secret set NAME`) or plugin options.
+- Set `launcher_claude_args = ["--permission-mode", "auto"]` at the top of
+  the private `~/.config/hyperspace/config.toml`. Keep a non-list option last
+  so Claude cannot consume the initial prompt as an option value. The client
+  reads this for new jobs, including those started from launch and attach.
+  Check for higher-priority `HYPERSPACE_CLAUDE_CODE_ARGS`,
+  `HYPERSPACE_LAUNCHER_CLAUDE_ARGS` or `[harness.claude-code].args` settings.
 - Preserve `claude --bg` child daemons with `KillMode=process` or launchd's
   `AbandonProcessGroup`. For npm Codex, startup appends fnm's `aliases/default/bin`
   to PATH so Nix `claude` wins. Restart after the first `fnm default`.
   Startup points `SSH_AUTH_SOCK` and `SSH_SK_HELPER` at the [wlr-fwd links](ssh.md)
   because agy and Codex lack an env hook. See [attach wrappers](codex-input.md)
   for keyboard and voice input.
+
+### Claude launcher transition
+
+The shared Claude settings enable `subspace@subspace` from the auto-updating
+GitHub marketplace. The Home Manager marketplace link for Codex and agy
+does not select Claude's plugin version. Check the installed plugin for
+`hooks/register.ts` and its hooks manifest. The plugin's MCP relay reads
+private connection options through `.mcp.json`. A background worker can
+drop launcher environment variables. Check the relay's URL and credential
+**sources** without logging their values.
+
+Remove the pair `--dangerously-load-development-channels`,
+`plugin:subspace@subspace` from the private launcher arguments. The mod then
+polls the relay and submits visible prompts. For [rollback](cli.md#rollback),
+restore that pair immediately before `--permission-mode auto`.
+
+1. Before rollout, test the [selected package](cli.md#test-a-local-ccpatch-revision)
+   with a disposable home, config and runtime directory, fake keys and loopback
+   API and WebSocket servers. Check a fresh background job, its transcript,
+   the mock request's auto safeguards and ccpatch tool, the relay ack and
+   the visible prompt in `claude attach`. Stop the test job and wait for both
+   stopped state and worker exit before resuming, or Claude can fork a copy.
+   Verify the same session ID, both prompts and auto mode after resume.
+   Allow for the relay's 30-second hold.
+2. Once approved, pause new launches and wakes, drain workers and back up
+   transcripts, job state and worktrees. A launcher restart leaves Claude's
+   daemon alive. Retire the idle daemon, switch package and private settings
+   together, then restart the launcher to reread its config. Start a fresh
+   job through the selected profile wrapper. Keep automatic resumes paused
+   until the saved jobs have been checked.
+3. Check `jobs/<job>/state.json` under the Claude config directory for old
+   `respawnFlags` and `providerEnv` overrides without printing secrets.
+   A bare resume can reuse saved flags.
+   Hyperspace client 0.45.0 normally recreates stopped non-worktree jobs from
+   transcripts. For worktree jobs it merges options and retains omitted flags.
+   Hold affected jobs for individual review. Preserve their worktrees and
+   finish them on the previous setup or continue in a fresh job. Do not
+   bulk-edit state or force-remove jobs. Recheck flags on rollback too.
 
 ## Hyperspace server
 
