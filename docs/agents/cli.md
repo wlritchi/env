@@ -13,6 +13,17 @@ Use agy or Codex for other models. The wrapper adds the ccpatch mods through
 `cc-openai-proxy` too, but leaves the proxy service off. Keep both Claude
 package names in the Home Manager unfree predicate for rollback.
 
+### Voice calls under niri
+
+Voice calls refuse spoken requests ("can't tell whether this computer is locked")
+unless Claude Code recognizes the desktop. On manzanate,
+`patches/host/manzanate/.claude/settings.json.patch` sets
+`XDG_CURRENT_DESKTOP=GNOME` in the settings `env`. Only use this on a host where
+logind's `LockedHint` follows the screen lock. Setting it on the Hyperspace
+launcher does not work, because the Claude daemon does not pass it to background
+workers. Hooks and MCP servers inherit `GNOME`. Bash tool commands get the real
+value back from `lib/wlr-tmux-env.bash` while tmux runs.
+
 ### Test a local ccpatch revision
 
 From the review worktree, set `CCPATCH_SRC` to a clean local ccpatch checkout
