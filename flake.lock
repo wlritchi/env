@@ -24,11 +24,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797917381,
-        "narHash": "sha256-k43xyTsMgRzgsb5u5b7S8l6074907QAx1R0mhSC/JMU=",
+        "lastModified": 1798370816,
+        "narHash": "sha256-UriYCo5YFWQBAeQmfyLlAHgp+g0KFfasRTIpkWb9cYQ=",
         "owner": "wlritchi",
         "repo": "ccpatch",
-        "rev": "7a7a8fb575b1297580235e788d503002f1199aaf",
+        "rev": "017e5d87c29fe1b2d6e034a828e4d92bfee0507a",
         "type": "github"
       },
       "original": {
