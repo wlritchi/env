@@ -1,5 +1,10 @@
 approvals_reviewer = "auto_review"
 
+# Seed only if unset and generation hasn't been disabled. Codex defaults
+# both generation and reuse to true. Leave [memories] settings local.
+[features]
+memories = true
+
 # Usage events go to the OTLP collector for the LLM cost dashboard. Codex reads
 # OTEL settings only from this table, not from OTEL_* variables. Without
 # metrics_exporter, Codex sends metrics to OpenAI (statsig). The collector

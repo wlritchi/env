@@ -13,9 +13,32 @@ from tomlkit.exceptions import TOMLKitError
 from wlrenv.config_file import read_config, replace_config
 from wlrenv.hyperspace_statusline import statusline_command
 
-# Tables that defaults.toml replaces as a whole. Other tables can contain local
-# trust records or plugin settings, so defaults.toml cannot set them.
+# Only these tables can be replaced wholesale. Keep trust and plugin state local.
 OWNED_TABLES = frozenset({'otel'})
+
+
+def seed_memories(config: tomlkit.TOMLDocument, defaults: object) -> bool:
+    """Keep explicit feature choices, including the old memory_tool spelling."""
+    if (
+        not isinstance(defaults, dict)
+        or set(defaults) != {'memories'}
+        or not isinstance(defaults['memories'], bool)
+    ):
+        raise ValueError('expected only a boolean features.memories default')
+    features = config.get('features', {})
+    memories = config.get('memories', {})
+    if not isinstance(features, dict) or not isinstance(memories, dict):
+        raise ValueError('features and memories must be tables')
+    # generate_memories=false excludes new threads, but enabling the feature
+    # could still start a background pass over older ones.
+    if (
+        'memories' in features
+        or 'memory_tool' in features
+        or memories.get('generate_memories') is False
+    ):
+        return False
+    config.setdefault('features', tomlkit.table())['memories'] = defaults['memories']
+    return True
 
 
 def add_statusline(config: tomlkit.TOMLDocument, command: list[str]) -> bool:
@@ -55,13 +78,16 @@ def apply_defaults(
     changed = False
     for key, value in defaults.items():
         previous = current.get(key)
+        if key == 'features':
+            changed |= seed_memories(config, value)
+            continue
         if key in OWNED_TABLES:
             if not isinstance(value, dict) or not isinstance(
                 previous, (dict, type(None))
             ):
                 raise ValueError(f'{key}: must be a table')
         elif isinstance(value, (dict, list)) or isinstance(previous, (dict, list)):
-            raise ValueError(f'{key}: only top-level scalar settings are supported')
+            raise ValueError(f'{key}: expected a top-level scalar setting')
         if type(previous) is not type(value) or previous != value:
             config[key] = value
             changed = True

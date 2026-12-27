@@ -22,7 +22,9 @@ def test_create_private_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     codex_defaults.main()
     path = tmp_path / '.codex/config.toml'
     assert path.read_text().startswith(REVIEWER)
-    assert tomllib.loads(path.read_text()) == tomllib.loads(DEFAULTS.read_text())
+    config = tomllib.loads(path.read_text())
+    assert config == tomllib.loads(DEFAULTS.read_text())
+    assert config['features']['memories'] is True
     assert S_IMODE(path.stat().st_mode) == 0o600
     assert (tmp_path / '.codex/rules/wlrenv.rules').read_bytes() == (
         ROOT / 'config/codex/wlrenv.rules'
@@ -67,7 +69,60 @@ trust_level = "trusted"
     codex_defaults.main()
     text = path.read_text()
     assert text.startswith(model + REVIEWER + tables)
-    assert tomllib.loads(text)['otel'] == OTEL
+    config = tomllib.loads(text)
+    assert config['otel'] == OTEL
+    assert config['features']['memories'] is True
+
+
+def test_seed_memories_once(tmp_path: Path) -> None:
+    path = tmp_path / 'config.toml'
+    local = """[features]
+shell_tool = false  # local choice
+
+[memories]
+use_memories = false
+disable_on_external_context = true
+"""
+    path.write_text(local)
+    codex_defaults.apply_defaults(DEFAULTS, path)
+    text = path.read_text()
+    assert '# local choice' in text
+    config = tomllib.loads(text)
+    assert config['features'] == {'shell_tool': False, 'memories': True}
+    assert config['memories'] == tomllib.loads(local)['memories']
+
+    # An opt-out after the first run must survive the next upgrade.
+    path.write_text(text.replace('memories = true', 'memories = false'))
+    before = path.stat()
+    codex_defaults.apply_defaults(DEFAULTS, path)
+    assert path.stat().st_ino == before.st_ino
+    assert tomllib.loads(path.read_text())['features']['memories'] is False
+
+
+@pytest.mark.parametrize(
+    'setting',
+    ['features.memories', 'features.memory_tool', 'memories.generate_memories'],
+)
+def test_keep_memory_opt_out(tmp_path: Path, setting: str) -> None:
+    path = tmp_path / 'config.toml'
+    local = f'{setting} = false\n'
+    path.write_text(local)
+    codex_defaults.apply_defaults(DEFAULTS, path)
+    assert tomllib.loads(path.read_text()) == {
+        'approvals_reviewer': 'auto_review',
+        'otel': OTEL,
+        **tomllib.loads(local),
+    }
+
+
+@pytest.mark.parametrize('setting', ['features.other = true', 'features.memories = 1'])
+def test_reject_unmanaged_feature_defaults(tmp_path: Path, setting: str) -> None:
+    defaults = tmp_path / 'defaults.toml'
+    defaults.write_text(setting)
+    path = tmp_path / 'config.toml'
+    with pytest.raises(ValueError, match=r'features\.memories'):
+        codex_defaults.apply_defaults(defaults, path)
+    assert not path.exists()
 
 
 def test_sync_and_skip_unchanged_file(tmp_path: Path) -> None:
@@ -97,7 +152,13 @@ def test_replace_owned_table(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    'content', ['[bad', '[approvals_reviewer]\nkey = 1\n', 'otel = "none"\n']
+    'content',
+    [
+        '[bad',
+        '[approvals_reviewer]\nkey = 1\n',
+        'otel = "none"\n',
+        'features = false\n',
+    ],
 )
 def test_refuse_invalid_config(tmp_path: Path, content: str) -> None:
     path = tmp_path / 'config.toml'
