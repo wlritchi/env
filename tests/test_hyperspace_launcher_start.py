@@ -83,3 +83,9 @@ def test_without_wlr_fwd(tools: Path, tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert '"SSH_AUTH_SOCK": "/run/user/1000/ssh-agent"' in result.stdout
     assert not (tmp_path / "wlr-fwd.log").exists()
+
+
+def test_resume_held(tools: Path, tmp_path: Path) -> None:
+    result = start(tools, tmp_path, WLR_HYPERSPACE_RESUME_HELD="1")
+    assert result.returncode == 0, result.stderr
+    assert '"args": ["--quiet", "launcher", "--stay", "--resume-held"]' in result.stdout

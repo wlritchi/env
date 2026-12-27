@@ -15,6 +15,9 @@
 #   WLR_HYPERSPACE_ENV_FILE
 #       Optional. Bash sources this file with `set -a` before the launcher
 #       starts. If the file does not exist, the launcher starts without it.
+#   WLR_HYPERSPACE_RESUME_HELD
+#       Optional. 1 adds --resume-held: the launcher resumes the sessions that
+#       a reboot or a crash interrupted.
 
 log() {
     printf 'hyperspace-launcher-start: %s\n' "$*" >&2
@@ -98,4 +101,8 @@ if [[ ! -x "$WLR_HYPERSPACE" ]]; then
     exit 1
 fi
 
-exec "$WLR_HYPERSPACE" --quiet launcher --stay
+args=(--stay)
+if [[ "${WLR_HYPERSPACE_RESUME_HELD:-}" == 1 ]]; then
+    args+=(--resume-held)
+fi
+exec "$WLR_HYPERSPACE" --quiet launcher "${args[@]}"

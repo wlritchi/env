@@ -35,6 +35,9 @@ let
   // lib.optionalAttrs (cfg.environmentFile != null) {
     WLR_HYPERSPACE_ENV_FILE = cfg.environmentFile;
   }
+  // lib.optionalAttrs cfg.resumeHeld {
+    WLR_HYPERSPACE_RESUME_HELD = "1";
+  }
   // cfg.environment;
 
   logFile = "${config.home.homeDirectory}/Library/Logs/hyperspace-launcher.log";
@@ -48,6 +51,18 @@ in
       default = "${config.home.homeDirectory}/.local/bin/hyperspace";
       defaultText = lib.literalExpression ''"''${config.home.homeDirectory}/.local/bin/hyperspace"'';
       description = "The hyperspace client, as `uv tool install` puts it.";
+    };
+
+    resumeHeld = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Run the launcher with `--resume-held`. It then resumes each session
+        that this host holds and that has no process, if the session was
+        working or waited for a local event. This applies after each boot,
+        also after a crash, and when such a session is killed. Mark a session
+        done to keep it stopped.
+      '';
     };
 
     environment = lib.mkOption {

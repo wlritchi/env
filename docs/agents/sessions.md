@@ -6,6 +6,10 @@
 `custom.hyperspace-launcher.enable = true` (default off). The launcher uses
 cached tokens without prompting. On SSH-only hosts, use the auto-detected
 `~/.config/hyperspace/token` with mode 0600.
+`custom.hyperspace-launcher.resumeHeld = true` adds `--resume-held`. The launcher
+then resumes sessions that were working or waited for a local event, after each
+boot and when their process dies. Only manzanate sets it. No other tool may
+resume sessions on such a host, or a session can run twice.
 
 - Verify the GitHub `client-vX.Y.Z` tag for `hyperspace-client[codex]` in
   `machines/uv-tools.nix`. The launcher reloads `~/.local/bin/hyperspace` and
