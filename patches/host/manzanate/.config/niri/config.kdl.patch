@@ -1,5 +1,5 @@
 diff --git a/dotfiles/.config/niri/config.kdl b/dotfiles/.config/niri/config.kdl
-index eb631b7..ff258bb 100644
+index 5b62d5a..019b57e 100644
 --- a/dotfiles/.config/niri/config.kdl
 +++ b/dotfiles/.config/niri/config.kdl
 @@ -18,10 +18,13 @@ input {
@@ -92,3 +92,12 @@ index eb631b7..ff258bb 100644
      // use xwayland-satellite by default
      DISPLAY ":0"
      // Clear shell reentrancy guards so terminals start fresh
+@@ -703,3 +730,8 @@ environment {
+ spawn-at-startup "bash" "-c" "command -v niri-spacer && niri-spacer"
+ spawn-at-startup "bash" "-c" "sleep 5; wlr-niri-restore-mosh"
+ spawn-at-startup "bash" "-c" "command -v tmux && { wlr-ensure-tmux-running; wlr-niri-restore-tmux; }"
++
++// manzanate: lock the screen before each sleep and on `loginctl lock-session`.
++// `swaylock -f` returns only when the screen is locked, and -w makes the sleep
++// wait for it, up to logind's InhibitDelayMaxSec.
++spawn-at-startup "bash" "-c" "command -v swayidle && command -v swaylock && exec swayidle -w before-sleep 'swaylock -f' lock 'swaylock -f'"

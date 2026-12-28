@@ -7,6 +7,10 @@ in the shared config to suppress window dragging with extra modifiers. Validate
 the [rendered config](dotfiles.md) with `niri validate`. For startup, see the
 [login environment](environment.md).
 
+On manzanate, the niri host patch starts `swayidle` to run `swaylock -f` before each
+sleep and on `loginctl lock-session`. It has no idle timeout. niri starts it only at
+login, so a config reload does not apply a change to that line.
+
 `machines/niri-spacer.nix` is Linux-only and off by default. On amygdalin,
 `custom.niri-spacer.enable = true`. The niri config starts the spacer only
 when it is on PATH. See [Rust utilities](../../rust-utils/AGENTS.md) for builds.
