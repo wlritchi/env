@@ -11,6 +11,10 @@ On manzanate, the niri host patch starts `swayidle` to run `swaylock -f` before 
 sleep and on `loginctl lock-session`. It has no idle timeout. niri starts it only at
 login, so a config reload does not apply a change to that line.
 
+`dotfiles/.config/swaylock/config` has the same colors as the i3lock command in
+`xorg/xsession.sh`. Change both together. To check it without locking the screen, run
+`swaylock -d -C FILE` with `WAYLAND_DISPLAY` set to a name that does not exist.
+
 `machines/niri-spacer.nix` is Linux-only and off by default. On amygdalin,
 `custom.niri-spacer.enable = true`. The niri config starts the spacer only
 when it is on PATH. See [Rust utilities](../../rust-utils/AGENTS.md) for builds.
