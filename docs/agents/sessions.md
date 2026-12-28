@@ -95,6 +95,19 @@ server when `custom.subspace-server.enable = true` (default off). It gets
 - `NOTIFICATIONS_*` and `~/.claude/notifications/token` are deprecated.
   Migrate old data with `subspace-migrate-from-notifications`.
 
+### Hyperspace request replies
+
+A relay delivers saved replies only if `SUBSPACE_HYPERSPACE_CLI` has the absolute
+path of the Hyperspace client. Three places set it:
+
+- Claude Code: `patches/uname/Linux/.claude/settings.json.patch`. Settings do
+  not expand `$HOME`, so macOS has no value yet and its replies stay pending.
+- Shells: `env`.
+- User services: `machines/hyperspace-launcher.nix`.
+
+A relay reads the value when it starts. Restart open sessions and the Codex
+daemon after a change.
+
 ## Subspace plugins
 
 Configure Claude Code in `dotfiles/.claude/settings.json`. For Antigravity

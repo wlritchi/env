@@ -1,0 +1,10 @@
+--- a/dotfiles/.claude/settings.json
++++ b/dotfiles/.claude/settings.json
+@@ -36,6 +36,7 @@
+     "DISABLE_AUTOUPDATER": "1",
+     "DISABLE_AUTO_MIGRATE_TO_NATIVE": "1",
+     "FORCE_AUTOUPDATE_PLUGINS": "1",
++    "SUBSPACE_HYPERSPACE_CLI": "/home/wlritchi/.local/bin/hyperspace",
+     "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.wlritchi.com",
+     "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+     "OTEL_LOGS_EXPORTER": "otlp",

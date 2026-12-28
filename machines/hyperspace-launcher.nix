@@ -30,6 +30,8 @@ let
 
   environment = {
     WLR_HYPERSPACE = cfg.executable;
+    # For the Subspace relays of the sessions that the launcher starts.
+    SUBSPACE_HYPERSPACE_CLI = cfg.executable;
     WLR_FWD = "${config.home.homeDirectory}/.wlrenv/bin/ssh/wlr-fwd";
   }
   // lib.optionalAttrs (cfg.environmentFile != null) {
@@ -97,6 +99,11 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # The same value for the other user services, for example a Codex daemon.
+    systemd.user.sessionVariables = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+      SUBSPACE_HYPERSPACE_CLI = cfg.executable;
+    };
+
     systemd.user.services.hyperspace-launcher = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
       Unit = {
         Description = "Hyperspace launcher";
