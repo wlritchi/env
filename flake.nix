@@ -27,7 +27,7 @@
     # prefixes): `nix flake update` alone keeps the tag, so wlr-update-locks
     # moves it to the newest release first.
     hyperspace = {
-      url = "github:wlritchi/hyperspace/0.53.0";
+      url = "github:wlritchi/hyperspace/0.54.1";
       flake = false;
     };
     nix-darwin = {

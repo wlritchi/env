@@ -129,16 +129,16 @@
     "hyperspace": {
       "flake": false,
       "locked": {
-        "lastModified": 1798446089,
-        "narHash": "sha256-gG2kKWoghcxQdq/RSdxyXB7qmWxoLiRU7ILWR/RzzB8=",
+        "lastModified": 1798459622,
+        "narHash": "sha256-7PGQ/QIoLGJ051U7PIlhW4bhVoIfzm4cE94vh3weWpE=",
         "owner": "wlritchi",
         "repo": "hyperspace",
-        "rev": "196b25a9fc052bfd9de402a7b1f1697d13d4e066",
+        "rev": "43a1bd766acd65aee744494301f0832e80f029e4",
         "type": "github"
       },
       "original": {
         "owner": "wlritchi",
-        "ref": "0.53.0",
+        "ref": "0.54.1",
         "repo": "hyperspace",
         "type": "github"
       }
