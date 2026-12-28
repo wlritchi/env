@@ -97,11 +97,12 @@ server when `custom.subspace-server.enable = true` (default off). It gets
 
 ### Hyperspace request replies
 
-A relay delivers saved replies only if `SUBSPACE_HYPERSPACE_CLI` has the absolute
-path of the Hyperspace client. Three places set it:
+A relay delivers saved replies only if `SUBSPACE_HYPERSPACE_CLI` has the path of
+the Hyperspace client, absolute or starting with `~/`. Three places set it:
 
-- Claude Code: `patches/uname/Linux/.claude/settings.json.patch`. Settings do
-  not expand `$HOME`, so macOS has no value yet and its replies stay pending.
+- Claude Code: `dotfiles/.claude/settings.json`, with one `~/` value for Linux
+  and macOS, because settings do not expand `$HOME`. A plugin older than
+  `plugin-v2.6.0` ignores a `~/` value, and its replies stay pending.
 - Shells: `env`.
 - User services: `machines/hyperspace-launcher.nix`.
 

@@ -1,11 +1,11 @@
 --- a/dotfiles/.claude/settings.json
 +++ b/dotfiles/.claude/settings.json
-@@ -39,7 +39,8 @@
-     "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.wlritchi.com",
+@@ -40,7 +40,8 @@
      "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
      "OTEL_LOGS_EXPORTER": "otlp",
--    "OTEL_METRICS_EXPORTER": "otlp"
-+    "OTEL_METRICS_EXPORTER": "otlp",
+     "OTEL_METRICS_EXPORTER": "otlp",
+-    "SUBSPACE_HYPERSPACE_CLI": "~/.local/bin/hyperspace"
++    "SUBSPACE_HYPERSPACE_CLI": "~/.local/bin/hyperspace",
 +    "XDG_CURRENT_DESKTOP": "GNOME"
    },
    "extraKnownMarketplaces": {

@@ -19,9 +19,9 @@ export ANTIGRAVITY_OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.wlritchi.com
 export ANTIGRAVITY_OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 export ANTIGRAVITY_OTEL_LOGS_EXPORTER=otlp
 export ANTIGRAVITY_OTEL_TRACES_EXPORTER=none
-# The Subspace relays use this client to deliver Hyperspace request replies. It
-# must be an absolute path. machines/hyperspace-launcher.nix sets it for user
-# services, and Claude Code has it in its settings.
+# The Subspace relays use this client to deliver Hyperspace request replies.
+# machines/hyperspace-launcher.nix sets it for user services, and Claude Code
+# has it in its settings.
 if [ -x "$HOME/.local/bin/hyperspace" ]; then
     export SUBSPACE_HYPERSPACE_CLI="$HOME/.local/bin/hyperspace"
 fi
