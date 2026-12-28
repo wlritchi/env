@@ -18,6 +18,7 @@ in
     ./librewolf-extension.nix
     ./niri-spacer.nix
     ./bluetooth-autoconnect.nix
+    ./voice-call-watch.nix
     ./yubikey-desktop.nix
   ]
   ++ hostImports;

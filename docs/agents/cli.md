@@ -24,6 +24,18 @@ launcher does not work, because the Claude daemon does not pass it to background
 workers. Hooks and MCP servers inherit `GNOME`. Bash tool commands get the real
 value back from `lib/wlr-tmux-env.bash` while tmux runs.
 
+### Warning before a silent voice call ends
+
+The voice service ends a call about 10 minutes after the last speech, with no
+audio cue. `machines/voice-call-watch.nix` (option `custom.voice-call-watch`,
+Linux only) runs `src/wlrenv/voice_call_watch.py`. It plays a chime after
+9 minutes of silence, and a different sound when a call times out or loses its
+connection. The sounds go to the output that the call uses, never to a default
+output. It reads internal formats of Claude Code (the `--voice-call-helper`
+process, `~/.claude/sessions/PID.json` and `voice_call_talk` transcript lines).
+If the sounds stop after an update, check these first, then
+`journalctl --user -u voice-call-watch`.
+
 ### Test a local ccpatch revision
 
 From the review worktree, set `CCPATCH_SRC` to a clean local ccpatch checkout
