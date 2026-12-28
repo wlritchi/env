@@ -19,6 +19,9 @@ shells) gets shims because activation hooks run from the prompt.
   imports only logind variables. A drop-in runs `wlr-niri-exec` with
   `wlr_canonical_env --login` to give the desktop the full login environment
   while keeping the manager's environment separate.
+- `machines/bluetooth-autoconnect.nix` (option `custom.bluetooth-autoconnect`)
+  connects to trusted headphones when the user manager starts. BlueZ itself
+  reconnects only after a lost link, not after a boot.
 
 See the [service environment design](../specs/2026-12-06-service-environment-design.md)
 and [SSH agent variables](ssh.md).

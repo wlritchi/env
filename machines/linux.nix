@@ -17,6 +17,7 @@ in
     ./systemd-services.nix
     ./librewolf-extension.nix
     ./niri-spacer.nix
+    ./bluetooth-autoconnect.nix
     ./yubikey-desktop.nix
   ]
   ++ hostImports;
