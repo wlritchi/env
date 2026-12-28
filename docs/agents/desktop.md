@@ -46,3 +46,13 @@ Test against a copy of `user.cfg` using `freecadcmd --user-cfg COPY -c ...` or
 `QT_QPA_PLATFORM=offscreen freecad --user-cfg COPY script.py`. For GUI tests,
 write results to a file and call `os._exit(0)`. The GUI ignores `--module-path`
 and loads only the linked add-on from main.
+
+## mpv
+
+`dotfiles/.config/mpv/scripts/sponsorblock_minimal.lua` is an unmodified copy of
+<https://codeberg.org/jouni/mpv_sponsorblock_minimal> at commit `8f4b186d6ea4`. Put
+local changes in `patches/global/.config/mpv/scripts/sponsorblock_minimal.lua.patch`.
+To update, replace the copy, change the commit here and run `wlr-verify-patches`.
+
+The patch finds the video ID in the `title (ID).ext` names that
+`dotfiles/.config/yt-dlp/config` produces. Change both together.

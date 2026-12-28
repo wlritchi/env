@@ -1,0 +1,39 @@
+--- a/dotfiles/.config/mpv/scripts/sponsorblock_minimal.lua
++++ b/dotfiles/.config/mpv/scripts/sponsorblock_minimal.lua
+@@ -2,6 +2,10 @@
+ --
+ -- This script skips sponsored segments of YouTube videos
+ -- using data from https://github.com/ajayyy/SponsorBlock
++--
++-- Source: https://codeberg.org/jouni/mpv_sponsorblock_minimal (GPL-3.0)
++-- Modified 2026-12-28: find the ID in "title (ID).ext", use shasum if
++-- sha256sum is not available.
+ 
+ local opt = require 'mp.options'
+ local utils = require 'mp.utils'
+@@ -66,6 +70,15 @@
+ 			args = {"sha256sum"},
+ 			stdin_data = youtube_id
+ 		}
++		-- macOS versions without sha256sum have shasum.
++		if sha.status ~= 0 then
++			sha = mp.command_native{
++				name = "subprocess",
++				capture_stdout = true,
++				args = {"shasum", "-a", "256"},
++				stdin_data = youtube_id
++			}
++		end
+ 		url = ("%s/%s"):format(url, string.sub(sha.stdout, 0, 4))
+ 	else
+ 		table.insert(args, "--data-urlencode")
+@@ -107,6 +120,9 @@
+ 		"/watch.*[?&]v=([%w-_]+).*",
+ 		"/embed/([%w-_]+).*",
+ 		"^ytdl://([%w-_]+)$",
++		-- The yt-dlp output template in this repository: "title (ID).ext".
++		-- Keep this before the next pattern, which can match in the title.
++		"%(([%w_-]+)%)%.%w+$",
+ 		"-([%w-_]+)%."
+ 	}
+ 	local youtube_id = nil

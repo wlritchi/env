@@ -37,7 +37,7 @@ SSH signing prompt in tmux needs the SSH guide.
 | Codex input, voice, Foot key events or Hyperspace attach wrappers | [Codex input](docs/agents/codex-input.md) |
 | Hyperspace launcher, server, statusline, Subspace plugins or relay | [Hyperspace and Subspace](docs/agents/sessions.md) |
 | Neovim (`nvim`) plugins, Lazy lockfile or language servers (LSP) | [Neovim](docs/agents/neovim.md) |
-| niri bindings, niri-spacer, LibreWolf or FreeCAD | [Desktop applications](docs/agents/desktop.md) |
+| niri bindings, niri-spacer, LibreWolf, FreeCAD or mpv | [Desktop applications](docs/agents/desktop.md) |
 
 ## Maintaining instructions
 

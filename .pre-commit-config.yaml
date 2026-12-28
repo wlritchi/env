@@ -147,6 +147,8 @@ repos:
         entry: stylua
         language: system
         files: \.lua$
+        # Keep the upstream format so that updates apply cleanly
+        exclude: ^dotfiles/\.config/mpv/scripts/sponsorblock_minimal\.lua$
         require_serial: true
 
   - repo: https://github.com/wlritchi/pre-commit-via-uv
