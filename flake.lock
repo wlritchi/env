@@ -288,16 +288,16 @@
     "subspace-plugin": {
       "flake": false,
       "locked": {
-        "lastModified": 1798349697,
-        "narHash": "sha256-CUQAbeHm2lomOjDbXo9g6n8qkZkGJvWLGO6XRMktvTs=",
+        "lastModified": 1798467511,
+        "narHash": "sha256-+yGgwIbA1/pEGUe2SqDkvoS3SlSBX3KwkDCcoNXDMFI=",
         "owner": "wlritchi",
         "repo": "subspace",
-        "rev": "747eb9568ba3dd758426bfb93da6f65ed630293d",
+        "rev": "e1c8c3155469e20ad0b4d2ce8e9675988c583b07",
         "type": "github"
       },
       "original": {
         "owner": "wlritchi",
-        "ref": "plugin-v2.5.1",
+        "ref": "plugin-v2.6.0",
         "repo": "subspace",
         "type": "github"
       }

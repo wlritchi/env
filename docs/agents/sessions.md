@@ -108,6 +108,17 @@ path of the Hyperspace client. Three places set it:
 A relay reads the value when it starts. Restart open sessions and the Codex
 daemon after a change.
 
+- Codex relays get the environment of the daemon (plugin 2.5.2+). Do not run
+  `codex app-server daemon restart` from an agent session, because the daemon
+  then keeps the variables of that session. Use the launcher's environment.
+- agy sessions get the environment of the `tmux -L hyperspace` server, which is
+  that of the client that started it. An old shell can start it without the
+  value. Check `/proc/PID/environ` of the relay, not of the launcher.
+- Codex unloads a thread 60 seconds after its last client leaves. A thread
+  resumed with no prompt has no relay until its first turn.
+- GitHub gets Subspace tags from a Forgejo push mirror every 8 hours. Until
+  then, test a tag with `--override-input subspace-plugin` and a local checkout.
+
 ## Subspace plugins
 
 Configure Claude Code in `dotfiles/.claude/settings.json`. For Antigravity

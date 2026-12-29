@@ -43,7 +43,7 @@
     # Plugin releases are independent of the server. Codex and agy both
     # install from this checkout, including on hosts without a local server.
     subspace-plugin = {
-      url = "github:wlritchi/subspace/plugin-v2.5.1";
+      url = "github:wlritchi/subspace/plugin-v2.6.0";
       flake = false;
     };
     try = {
